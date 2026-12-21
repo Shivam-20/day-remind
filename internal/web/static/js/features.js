@@ -21,6 +21,17 @@ function localDayKey(iso) {
   return `${y}-${m}-${day}`;
 }
 
+function calendarEventDayKey(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: safeTimeZone(state.user?.timezone) || undefined,
+    year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(date);
+  const part = (name) => parts.find((p) => p.type === name)?.value;
+  return `${part('year')}-${part('month')}-${part('day')}`;
+}
+
 // The calendar API is optional; reminders are a complete fallback.
 async function loadCalendarEvents(from, to) {
   try {
@@ -47,129 +58,117 @@ async function loadCalendarEvents(from, to) {
 // ---------------------------------------------------------------- calendar
 
 function calDotClass(ev) {
-  if (ev.status === 'done') return '';
+  if (ev.status === 'done') return 'cal-dot-done';
+  if (ev.status === 'cancelled' || ev.status === 'paused') return '';
   if (new Date(ev.start) < new Date()) return 'cal-dot-overdue';
   if (ev.priority === 'urgent' || ev.priority === 'high') return `cal-dot-${ev.priority}`;
   return '';
 }
 
 async function renderCalendar() {
+  const todayKey = calendarEventDayKey(new Date());
+  if (!featureState.selectedDay) {
+    featureState.selectedDay = todayKey;
+    featureState.calendarMonth = new Date(todayKey + 'T12:00:00');
+  }
   const year = featureState.calendarMonth.getFullYear();
   const month = featureState.calendarMonth.getMonth();
   const firstDow = new Date(year, month, 1).getDay();
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   const totalCells = Math.ceil((firstDow + daysInMonth) / 7) * 7;
-  const from = new Date(year, month, 1 - firstDow);
-  const to = new Date(year, month, 1 - firstDow + totalCells, 23, 59, 59);
+  const from = new Date(year, month, 1 - firstDow - 1);
+  const to = new Date(year, month, 1 - firstDow + totalCells + 1, 23, 59, 59);
   const events = await loadCalendarEvents(from, to);
   const byDay = {};
   events.forEach((ev) => {
-    const key = localDayKey(ev.start);
+    const key = calendarEventDayKey(ev.start);
     if (!key) return;
     if (!byDay[key]) byDay[key] = [];
     byDay[key].push(ev);
   });
 
   const monthLabel = featureState.calendarMonth.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
-  const todayKey = localDayKey(new Date().toISOString());
-  const pillClass = (ev) => {
-    const d = calDotClass(ev);
-    if (d === 'cal-dot-overdue') return 'cal-ev cal-ev-overdue';
-    if (d === 'cal-dot-urgent') return 'cal-ev cal-ev-urgent';
-    if (d === 'cal-dot-high') return 'cal-ev cal-ev-high';
-    return 'cal-ev';
-  };
   let cells = '';
   for (let i = 0; i < totalCells; i++) {
     const d = new Date(year, month, 1 - firstDow + i);
     const key = localDayKey(d.toISOString());
     const inMonth = d.getMonth() === month;
-    const shown = (byDay[key] || []).filter((ev) => ev.status !== 'done' && ev.status !== 'cancelled');
+    const shown = (byDay[key] || []).filter((ev) => ev.status !== 'cancelled')
+      .sort((a, b) => new Date(a.start) - new Date(b.start));
     const dots = shown.slice(0, 3)
       .map((ev) => `<i class="cal-dot ${calDotClass(ev)}" aria-hidden="true"></i>`)
       .join('');
-    const pills = shown.slice(0, 2).map((ev) => {
-      const when = new Date(ev.start);
-      const time = Number.isNaN(when.getTime()) ? '' : when.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-      const label = ev.hidden ? 'Hidden' : ev.title;
-      return `<span class="${pillClass(ev)}"><span class="cal-ev-time">${time}</span><span class="cal-ev-title">${ev.hidden ? iconHTML('lock') : ''}${escapeHTML(label)}</span></span>`;
-    }).join('');
-    const more = shown.length > 2 ? `<span class="cal-more">+${shown.length - 2} more</span>` : '';
     const isToday = key === todayKey;
     const isSelected = featureState.selectedDay === key;
     const ariaLabel = `${d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}${shown.length ? `, ${shown.length} reminder${shown.length !== 1 ? 's' : ''}` : ''}`;
-    cells += `<button type="button" class="cal-cell${inMonth ? '' : ' cal-out'}${isToday ? ' cal-today' : ''}${isSelected ? ' cal-selected' : ''}" data-day="${key}" aria-label="${escapeHTML(ariaLabel)}">
+    cells += `<button type="button" class="cal-cell${inMonth ? '' : ' cal-out'}${isToday ? ' cal-today' : ''}${isSelected ? ' cal-selected' : ''}" data-day="${key}" aria-label="${escapeHTML(ariaLabel)}" aria-pressed="${isSelected}"${isToday ? ' aria-current="date"' : ''}>
       <span class="cal-day-num">${d.getDate()}</span>
-      <span class="cal-evs">${pills}${more}</span>
       <span class="cal-dots">${dots}</span>
     </button>`;
   }
 
-  const selectedEvents = featureState.selectedDay ? (byDay[featureState.selectedDay] || []) : [];
-  const sidePanel = featureState.selectedDay
-    ? `<div class="card">
-        <div class="cal-side-title">
-          <h3>${new Date(featureState.selectedDay + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}</h3>
-          <span>${selectedEvents.length} reminder${selectedEvents.length !== 1 ? 's' : ''}</span>
-        </div>
-        ${selectedEvents.length
-          ? selectedEvents.map((ev) => `
-            <div class="cal-srow${isOverdue(ev) ? ' late' : ''}">
-              <i class="cal-dot ${calDotClass(ev)} cal-srow-dot" aria-hidden="true"></i>
-              <span class="cal-srow-when">${escapeHTML(formatDue(ev.start, ev.timezone))}</span>
-              <span class="cal-srow-title">${ev.hidden ? iconHTML('lock') : ''}${ev.pinned ? iconHTML('pin') : ''}${escapeHTML(ev.hidden ? 'Hidden reminder' : ev.title)}</span>
-              <button type="button" class="icon-btn" data-action="detail" data-id="${escapeHTML(ev.id)}" aria-label="Details for ${escapeHTML(ev.hidden ? 'hidden reminder' : ev.title)}">${actionIconSVG('info')}</button>
-            </div>`).join('')
-          : emptyState('Nothing scheduled', 'Enjoy the empty day.', '', 'sun')}
-        <button class="cal-add" type="button" id="cal-add-day">${actionIconSVG('calendar-plus')}Add for this day</button>
-      </div>`
-    : '<div class="card"><p class="page-sub" style="margin:0">Click a day to see its reminders.</p></div>';
+  const selectedEvents = (byDay[featureState.selectedDay] || [])
+    .filter((ev) => ev.status !== 'cancelled')
+    .sort((a, b) => new Date(a.start) - new Date(b.start));
+  const selectedLabel = new Date(featureState.selectedDay + 'T12:00:00')
+    .toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+  const agenda = `
+    <section class="cal-agenda" aria-label="Selected day agenda">
+      <div class="cal-agenda-head">
+        <div><span class="cal-agenda-eyebrow">Day agenda</span><h2>${escapeHTML(selectedLabel)}</h2></div>
+        <button class="cal-add" type="button" id="cal-add-day">${actionIconSVG('plus')}<span>Add reminder</span></button>
+      </div>
+      ${selectedEvents.length ? `<div class="cal-agenda-list">${selectedEvents.map((ev) => `
+        <div class="cal-srow">
+          <i class="cal-dot ${calDotClass(ev)} cal-srow-dot" aria-hidden="true"></i>
+          <span class="cal-srow-when">${escapeHTML(new Date(ev.start).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', timeZone: safeTimeZone(state.user?.timezone) || undefined }))}</span>
+          <span class="cal-srow-title">${ev.hidden ? iconHTML('lock') : ''}${escapeHTML(ev.hidden ? 'Hidden reminder' : ev.title)}</span>
+          ${ev.status === 'done' || ev.status === 'paused' ? `<span class="cal-status">${escapeHTML(ev.status)}</span>` : ''}
+          <button type="button" class="icon-btn" data-action="detail" data-id="${escapeHTML(ev.id)}" aria-label="Details for ${escapeHTML(ev.hidden ? 'hidden reminder' : ev.title)}">${actionIconSVG('chevron-right')}</button>
+        </div>`).join('')}</div>` : '<p class="cal-agenda-empty">No reminders scheduled for this day.</p>'}
+    </section>`;
 
   const main = `
-    <h1 class="page-title">Calendar</h1>
+    <div class="cal-page-head"><h1 class="page-title">Calendar</h1><p class="page-sub">Browse reminders by date.</p></div>
+    <div class="cal-layout">
+    <div class="cal-grid-wrap">
     <div class="cal-headrow">
       <div class="cal-month">
         <button class="icon-btn" id="cal-prev" type="button" aria-label="Previous month">${actionIconSVG('chevron-left')}</button>
         <strong>${monthLabel}</strong>
         <button class="icon-btn" id="cal-next" type="button" aria-label="Next month">${actionIconSVG('chevron-right')}</button>
-        <button class="cal-today-btn" id="cal-today" type="button">Today</button>
       </div>
-      <div class="cal-legend" aria-hidden="true">
-        <span><i style="background:var(--danger)"></i>overdue</span>
-        <span><i style="background:var(--warning)"></i>high</span>
-        <span><i style="background:var(--border-strong)"></i>normal</span>
-      </div>
+      <button class="cal-today-btn" id="cal-today" type="button">Today</button>
     </div>
-    <div class="cal-layout">
-      <div class="cal-grid-wrap card">
         <div class="cal-weekdays">
           <span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span>
         </div>
         <div class="cal-grid">${cells}</div>
-      </div>
-      ${sidePanel}
+    </div>
+    ${agenda}
     </div>
   `;
   document.getElementById('app').innerHTML = shellHTML('/calendar', main, 'Calendar');
   bindShell('/calendar');
   document.getElementById('cal-prev')?.addEventListener('click', () => {
     featureState.calendarMonth = new Date(year, month - 1, 1);
-    featureState.selectedDay = null;
+    featureState.selectedDay = localDayKey(featureState.calendarMonth);
     renderCalendar();
   });
   document.getElementById('cal-next')?.addEventListener('click', () => {
     featureState.calendarMonth = new Date(year, month + 1, 1);
-    featureState.selectedDay = null;
+    featureState.selectedDay = localDayKey(featureState.calendarMonth);
     renderCalendar();
   });
   document.getElementById('cal-today')?.addEventListener('click', () => {
-    featureState.calendarMonth = new Date();
-    featureState.selectedDay = localDayKey(new Date().toISOString());
+    featureState.calendarMonth = new Date(todayKey + 'T12:00:00');
+    featureState.selectedDay = todayKey;
     renderCalendar();
   });
   document.querySelectorAll('.cal-cell[data-day]').forEach((btn) => {
     btn.addEventListener('click', () => {
       featureState.selectedDay = btn.dataset.day;
+      featureState.calendarMonth = new Date(btn.dataset.day + 'T12:00:00');
       renderCalendar();
     });
   });
@@ -243,11 +242,11 @@ async function renderLists() {
   const body = lists.length
     ? `<div class="list-cards">${cards}</div>
        <p class="list-page-footer"><a href="#/reminders" class="btn btn-ghost btn-sm">View all reminders →</a></p>`
-    : emptyState(
+    : `<div class="list-empty">${emptyState(
         'No lists yet',
         canManage ? 'Create a list to organize reminders.' : 'Add a reminder with a list to see groups here. Reminders always show under All reminders.',
         canManage ? '<button class="btn btn-primary" data-new-list>Create list</button>' : '<a href="#/reminders" class="btn btn-primary btn-sm">View all reminders</a>',
-        'list');
+        'list')}</div>`;
 
   const main = `
     <div class="page-header-row">
@@ -255,7 +254,7 @@ async function renderLists() {
         <h1 class="page-title">Lists</h1>
         <p class="page-sub">${countLabel}</p>
       </div>
-      ${canManage ? '<button class="btn btn-primary btn-sm btn-with-icon" data-new-list>' + iconHTML('plus') + '<span class="btn-label">New list</span></button>' : ''}
+      ${canManage && lists.length ? '<button class="btn btn-primary btn-sm btn-with-icon" data-new-list>' + iconHTML('plus') + '<span class="btn-label">New list</span></button>' : ''}
     </div>
     ${body}
   `;

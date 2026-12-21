@@ -11,6 +11,11 @@ const state = {
   revealedData: new Map(),
 };
 
+document.addEventListener('click', (event) => {
+  const sort = document.getElementById('rem-sort');
+  if (sort?.open && !sort.contains(event.target)) sort.open = false;
+});
+
 function allRoutes() {
   return {
     '/today': renderToday,
@@ -190,18 +195,22 @@ function shellHTML(active, mainHTML, crumbLabel) {
         <header class="topbar">
           <div class="topbar-start">
             <button type="button" class="icon-btn sidebar-top-toggle" data-sidebar-toggle aria-expanded="${sidebarHidden ? 'false' : 'true'}" aria-label="${menuLabel}">${actionIconSVG('menu')}</button>
-            <span class="topbar-crumb">${escapeHTML(crumb)} <span>· ${new Date().toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}</span></span>
+            <span class="topbar-crumb">${escapeHTML(crumb)} <span>${new Date().toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}</span></span>
             ${isAdmin() ? '<span class="badge-admin">Admin</span>' : ''}
           </div>
-          <button type="button" class="topbar-search" id="topbar-search">
-            ${iconHTML('search')}
-            Search reminders…
-            <kbd>⌘K</kbd>
-          </button>
-          <button class="btn btn-sm btn-with-icon" id="insta-reminder-top" aria-label="Insta reminder" title="Insta reminder (I)">${actionIconSVG('zap')}<span class="btn-label">Insta</span></button>
-          <button class="btn btn-primary btn-sm btn-with-icon" id="add-reminder-top">${iconHTML('plus')}<span class="btn-label">New reminder</span></button>
+          <div class="topbar-actions">
+            ${active !== '/reminders' ? `<button type="button" class="topbar-search" id="topbar-search" aria-label="Search reminders" title="Search reminders">
+              ${iconHTML('search')}<span class="search-label">Search reminders…</span><kbd>⌘K</kbd>
+            </button>` : ''}
+            ${active !== '/lists' && !active.startsWith('/settings') ? `
+              ${active !== '/reminders' ? `<button type="button" class="btn btn-sm btn-with-icon topbar-insta" id="insta-reminder-top" aria-label="Insta reminder" title="Insta reminder (I)">${actionIconSVG('zap')}<span class="btn-label">Insta</span></button>` : ''}
+              <button type="button" class="btn btn-primary btn-sm btn-with-icon topbar-new" id="add-reminder-top" aria-label="New reminder">${iconHTML('plus')}<span class="btn-label">New<span class="new-label-extra"> reminder</span></span></button>` : ''}
+          </div>
         </header>
-        <main id="main" class="page">${mainHTML}</main>
+        <main id="main" class="page${active.startsWith('/settings/') ? ' settings-detail-page' : ''}">
+          ${active.startsWith('/settings/') ? `<a class="settings-back" href="#/settings">${actionIconSVG('arrow-left')}Settings</a>` : ''}
+          ${mainHTML}
+        </main>
       </div>
     </div>
     <nav class="bottom-nav" aria-label="Mobile">
@@ -520,33 +529,33 @@ function bindReminderActions(container, rerender) {
 // ---------------------------------------------------------------- today
 
 function statTilesHTML(m) {
-  const tile = (pill, cls, dotColor, label, num, ctx) => `
+  const tile = (pill, cls, icon, label, num, ctx) => `
     <button class="stat-card stat-tile ${cls}" type="button" data-pill="${pill}">
-      <span class="stat-lbl"><i style="background:${dotColor}" aria-hidden="true"></i>${label}</span>
+      <span class="stat-lbl"><span class="stat-icon" aria-hidden="true">${icon}</span>${label}</span>
       <strong>${num}</strong>
       <span class="stat-ctx">${ctx}</span>
     </button>`;
   return `
-    <div class="stats-row" role="group" aria-label="Summary">
-      ${tile('today', 'accent', 'var(--accent)', 'Due today', m.today, m.todayCtx)}
-      ${tile('overdue', 'danger', 'var(--danger)', 'Overdue', m.overdue, m.overdueCtx)}
-      ${tile('upcoming', '', 'var(--accent-2)', 'Upcoming', m.upcoming, m.upcomingCtx)}
-      ${tile('paused', '', 'var(--text-3)', 'Paused', m.paused, 'resume anytime')}
-      ${tile('done', 'done', 'var(--success)', 'Completed', m.doneWeek, 'this week')}
-    </div>`;
+    <section class="summary-panel" aria-label="Reminder summary">
+      <div class="stats-row summary-stats" role="group" aria-label="Summary">
+        ${tile('today', 'accent', '☀️', 'Due today', m.today, m.todayCtx)}
+        ${tile('overdue', m.overdue ? 'danger' : '', '⏰', 'Overdue', m.overdue, m.overdueCtx)}
+        ${tile('upcoming', 'upcoming', '🗓️', 'Upcoming', m.upcoming, m.upcomingCtx)}
+        ${tile('paused', 'paused', '⏸️', 'Paused', m.paused, 'resume anytime')}
+        ${tile('done', 'done', '✅', 'Completed', m.doneWeek, 'this week')}
+      </div>
+    </section>`;
 }
 
 function bindStatTiles() {
   document.querySelectorAll('.stat-tile[data-pill]').forEach((tile) => {
     tile.addEventListener('click', () => {
       const which = tile.dataset.pill;
-      if (which === 'today') document.getElementById('today-list')?.scrollIntoView({ behavior: 'smooth' });
-      else if (which === 'upcoming') document.getElementById('upcoming-groups')?.scrollIntoView({ behavior: 'smooth' });
-      else {
-        state.filter = which;
-        location.hash = '#/reminders';
-        renderReminders();
-      }
+      state.filter = which === 'done' ? 'done-week' : which;
+      state.search = '';
+      state.listFilter = '';
+      state.listFilterName = '';
+      location.hash = '#/reminders';
     });
   });
 }
@@ -723,7 +732,17 @@ async function renderReminders() {
   await loadReminders(params.toString() ? `?${params}` : '');
 
   let items = state.reminders.slice();
-  if (state.filter !== 'all') items = items.filter((r) => r.status === state.filter);
+  const filterNow = new Date();
+  const summaryFilters = {
+    today: (r) => new Date(r.due_at).toDateString() === filterNow.toDateString()
+      && r.status !== 'done' && r.status !== 'cancelled' && !isOverdue(r),
+    overdue: (r) => isOverdue(r),
+    upcoming: (r) => r.status === 'scheduled' && new Date(r.due_at) > filterNow,
+    'done-week': (r) => r.status === 'done' && r.completed_at
+      && filterNow - new Date(r.completed_at) <= 7 * 86400000,
+  };
+  if (summaryFilters[state.filter]) items = items.filter(summaryFilters[state.filter]);
+  else if (state.filter !== 'all') items = items.filter((r) => r.status === state.filter);
   if (state.listFilter) items = items.filter((r) => r.list_id === state.listFilter);
 
   const sortMode = localStorage.getItem('drRemSort') || 'smart';
@@ -748,8 +767,14 @@ async function renderReminders() {
     paused: state.reminders.filter((r) => r.status === 'paused').length,
     done: state.reminders.filter((r) => r.status === 'done').length,
   };
-  const chips = ['all', 'scheduled', 'paused', 'done'].map((f) =>
-    `<button class="filter-chip ${state.filter === f ? 'active' : ''}" data-filter="${f}"><b>${f === 'all' ? 'All' : f}</b><span class="chip-count">${counts[f]}</span></button>`
+  const filters = ['all', 'scheduled', 'paused', 'done'];
+  const summaryLabels = { today: 'Due today', overdue: 'Overdue', upcoming: 'Upcoming', 'done-week': 'Completed this week' };
+  if (summaryLabels[state.filter]) {
+    filters.push(state.filter);
+    counts[state.filter] = items.length;
+  }
+  const chips = filters.map((f) =>
+    `<button class="filter-chip ${state.filter === f ? 'active' : ''}" data-filter="${f}"><b>${summaryLabels[f] || (f === 'all' ? 'All' : f)}</b><span class="chip-count">${counts[f]}</span></button>`
   ).join('');
 
   const listFilterName = state.listFilter
@@ -768,28 +793,30 @@ async function renderReminders() {
     : (pinnedHTML ? '' : emptyState(q ? 'No matches' : 'No reminders', q ? `Nothing matches “${escapeHTML(q)}”.` : 'Create one to get started.', '', q ? 'search' : 'inbox')));
 
   const main = `
+    <div class="reminders-page">
     <div class="page-header-row">
       <div>
         <h1 class="page-title">All reminders</h1>
-        <p class="page-sub">${items.length} shown · ${state.reminders.length} total</p>
+        <p class="page-sub">${items.length === state.reminders.length ? `${items.length} reminder${items.length === 1 ? '' : 's'}` : `${items.length} of ${state.reminders.length} reminders`}</p>
       </div>
     </div>
     <div class="list-tools">
       <span class="list-tools-search">${actionIconSVG('search')}<input id="list-search" type="search" placeholder="Search by title…" value="${escapeHTML(state.search)}" aria-label="Search reminders"></span>
+      <details class="rem-sort" id="rem-sort">
+        <summary aria-label="Sort reminders">${actionIconSVG('arrow-down-up')}<span>Sort</span>${actionIconSVG('chevron-down')}</summary>
+        <div class="rem-sort-menu" aria-label="Sort order">
+          <div class="rem-sort-heading">Sort by</div>
+          ${[['smart', 'Smart', 'Pinned first, then due date'], ['due', 'Due date', 'Earliest first'], ['newest', 'Newest first', 'Recently created'], ['priority', 'Priority', 'Urgent first'], ['title', 'Title A–Z', 'Alphabetical']].map(([value, label, hint]) => `
+            <button type="button" data-sort-value="${value}" aria-pressed="${sortMode === value}">
+              <span><strong>${label}</strong><small>${hint}</small></span>${sortMode === value ? actionIconSVG('check') : ''}
+            </button>`).join('')}
+        </div>
+      </details>
     </div>
     ${state.listFilter ? `<div class="pill-row"><span class="pill-note">${iconHTML('list')}List: ${escapeHTML(listFilterName)}<button id="clear-list-filter" aria-label="Clear list filter">${actionIconSVG('x')}</button></span></div>` : ''}
-    <div class="filter-row">
-      ${chips}
-      <span class="sort-row"><label class="sort-label" for="rem-sort">${actionIconSVG('arrow-down-up')}<span class="sr-only">Sort</span></label>
-      <select id="rem-sort" aria-label="Sort reminders">
-        <option value="smart"${sortMode === 'smart' ? ' selected' : ''}>Smart (pinned → due)</option>
-        <option value="due"${sortMode === 'due' ? ' selected' : ''}>Due date</option>
-        <option value="newest"${sortMode === 'newest' ? ' selected' : ''}>Newest first</option>
-        <option value="priority"${sortMode === 'priority' ? ' selected' : ''}>Priority</option>
-        <option value="title"${sortMode === 'title' ? ' selected' : ''}>Title A–Z</option>
-      </select></span>
-    </div>
+    <div class="filter-row" role="group" aria-label="Filter reminders">${chips}</div>
     ${groupedHTML}
+    </div>
   `;
   document.getElementById('app').innerHTML = shellHTML('/reminders', main);
   bindShell('/reminders');
@@ -804,9 +831,16 @@ async function renderReminders() {
   let debounce = null;
   searchInput?.addEventListener('input', () => {
     clearTimeout(debounce);
-    debounce = setTimeout(() => {
+    debounce = setTimeout(async () => {
+      const keepFocus = document.activeElement === searchInput;
+      const cursor = searchInput.selectionStart;
       state.search = searchInput.value;
-      renderReminders();
+      await renderReminders();
+      if (keepFocus) {
+        const input = document.getElementById('list-search');
+        input?.focus();
+        if (cursor != null) input?.setSelectionRange(cursor, cursor);
+      }
     }, 300);
   });
   document.querySelectorAll('[data-filter]').forEach((chip) => {
@@ -815,9 +849,17 @@ async function renderReminders() {
       renderReminders();
     });
   });
-  document.getElementById('rem-sort')?.addEventListener('change', (e) => {
-    localStorage.setItem('drRemSort', e.target.value);
-    renderReminders();
+  document.querySelectorAll('[data-sort-value]').forEach((option) => {
+    option.addEventListener('click', () => {
+      localStorage.setItem('drRemSort', option.dataset.sortValue);
+      renderReminders();
+    });
+  });
+  document.getElementById('rem-sort')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.currentTarget.open = false;
+      e.currentTarget.querySelector('summary')?.focus();
+    }
   });
   document.getElementById('clear-list-filter')?.addEventListener('click', () => {
     state.listFilter = '';
@@ -845,54 +887,45 @@ async function renderSettings(route = '/settings') {
   try { notifyCfg = await API.get('/api/me/notify'); } catch {}
   const emailStatus = notifyCfg.email_enabled ? 'Email on' : (notifyCfg.channels?.email_configured ? 'Email off' : 'Not configured');
   const tgStatus = notifyCfg.telegram_linked ? 'Telegram linked' : 'Not linked';
+  const settingLink = (href, icon, tone, title, description, status = '') => `
+    <a class="setting-row" href="${href}">
+      <span class="setting-icon ${tone}" aria-hidden="true">${actionIconSVG(icon)}</span>
+      <span class="setting-copy"><strong>${title}</strong><span>${description}</span>${status ? `<small>${escapeHTML(status)}</small>` : ''}</span>
+      <span class="setting-arrow" aria-hidden="true">${actionIconSVG('chevron-right')}</span>
+    </a>`;
   const main = `
+    <div class="settings-home">
     <h1 class="page-title">Settings</h1>
-    <p class="page-sub">Manage your account and preferences</p>
-    <div class="settings-grid">
-      <div class="card settings-card" data-href="#/settings/notifications">
-        <h3>${iconHTML('bell')}Notifications</h3>
-        <p>Email and Telegram delivery, plus how far ahead to warn you.</p>
-        <p class="settings-card-status">${escapeHTML(emailStatus)} · ${escapeHTML(tgStatus)}</p>
+    <p class="page-sub">Manage your account and preferences.</p>
+    <section class="setting-group"><h2>Reminders and delivery</h2><div class="setting-list">
+      ${settingLink('#/settings/notifications', 'bell', 'warm', 'Notifications', 'Email, Telegram and advance warnings', emailStatus + ' · ' + tgStatus)}
+      ${settingLink('#/settings/wording', 'mail', 'rose', 'Message wording', 'Choose how reminder messages read')}
+      ${settingLink('#/settings/vacation', 'moon', 'violet', 'Vacation &amp; pause', 'Pause notifications while you are away', state.user?.notifications_paused ? 'Notifications paused' : '')}
+    </div></section>
+    <section class="setting-group"><h2>Account and privacy</h2><div class="setting-list">
+      <button type="button" class="setting-row" id="open-profile">
+        <span class="setting-icon blue" aria-hidden="true">${actionIconSVG('panel')}</span>
+        <span class="setting-copy"><strong>Profile</strong><span>${escapeHTML(state.user.email)} · ${escapeHTML(state.user.timezone)}</span></span>
+        <span class="setting-arrow" aria-hidden="true">${actionIconSVG('chevron-right')}</span>
+      </button>
+      ${settingLink('#/settings/privacy', 'lock', 'green', 'Privacy', 'Protect hidden reminders with a password', state.user?.privacy_enabled ? 'Password set' : 'Password not set')}
+    </div></section>
+    <section class="setting-group"><h2>Data and connections</h2><div class="setting-list">
+      <div class="setting-row setting-export">
+        <span class="setting-icon blue" aria-hidden="true">${actionIconSVG('download')}</span>
+        <span class="setting-copy"><strong>Data export</strong><span>Download your reminders</span></span>
+        <span class="setting-export-actions"><a href="${API.url('/api/export/json')}" download>JSON</a><a href="${API.url('/api/export/ical')}" download>iCal</a></span>
       </div>
-      <div class="card settings-card" data-href="#/settings/wording">
-        <h3>${iconHTML('mail')}Message wording</h3>
-        <p>Customise how your reminders read, or keep the defaults.</p>
+      <div class="setting-row setting-disabled">
+        <span class="setting-icon neutral" aria-hidden="true">${actionIconSVG('calendar')}</span>
+        <span class="setting-copy"><strong>Google sync</strong><span>Connect Google Calendar</span></span>
+        <span class="setting-soon">Coming soon</span>
       </div>
-      <div class="card settings-card" data-href="#/settings/vacation">
-        <h3>${iconHTML('moon')}Vacation &amp; pause</h3>
-        <p>Pause all notifications or review paused reminders.</p>
-        ${state.user?.notifications_paused ? '<p class="settings-card-status" style="color:var(--danger)">Notifications paused</p>' : ''}
-      </div>
-      <div class="card settings-card" data-href="#/settings/privacy">
-        <h3>${iconHTML('lock')}Privacy</h3>
-        <p>Hide reminders behind a privacy password.</p>
-        <p class="settings-card-status">${state.user?.privacy_enabled ? 'Privacy password set' : 'No privacy password'}</p>
-      </div>
-      <div class="card settings-card" id="open-profile">
-        <h3>${iconHTML('panel')}Profile</h3>
-        <p>${escapeHTML(state.user.email)} · ${escapeHTML(state.user.timezone)}</p>
-        <p class="settings-card-status">Name, timezone, password</p>
-      </div>
-      <div class="card settings-card">
-        <h3>${iconHTML('download')}Data export</h3>
-        <p>Download a backup of all your reminders.</p>
-        <div class="settings-actions" style="margin-top:10px">
-          <a class="btn btn-sm" href="${API.url('/api/export/json')}" download>JSON</a>
-          <a class="btn btn-sm" href="${API.url('/api/export/ical')}" download>iCal</a>
-        </div>
-      </div>
-      <div class="card settings-card is-dead">
-        <h3>${iconHTML('mail')}Google / Gmail sync</h3>
-        <p>Connect Google for calendar sync.</p>
-        <span class="soon">Coming soon</span>
-      </div>
+    </div></section>
     </div>
   `;
   document.getElementById('app').innerHTML = shellHTML('/settings', main);
   bindShell('/settings');
-  document.querySelectorAll('[data-href]').forEach((card) => {
-    card.addEventListener('click', () => { location.hash = card.dataset.href; });
-  });
   document.getElementById('open-profile')?.addEventListener('click', openProfileDrawer);
 }
 
@@ -972,7 +1005,6 @@ async function renderVacationSettings() {
         ? `<button class="btn btn-primary" id="resume-all">Resume notifications</button>`
         : `<div class="field"><label for="pause-until">Resume on (optional)</label><input id="pause-until" type="datetime-local"></div><button class="btn btn-primary" id="pause-all">Pause notifications</button>`}
     </div>
-    <a href="#/settings" class="btn btn-ghost btn-sm">← Back to settings</a>
   `;
   document.getElementById('app').innerHTML = shellHTML('/settings/vacation', main);
   bindShell('/settings/vacation');
@@ -1018,7 +1050,6 @@ async function renderPrivacySettings() {
         <button class="btn btn-primary" id="privacy-save">Set privacy password</button>
       `}
     </div>
-    <a href="#/settings" class="btn btn-ghost btn-sm">← Back to settings</a>
   `;
   document.getElementById('app').innerHTML = shellHTML('/settings/privacy', main);
   bindShell('/settings/privacy');
@@ -1931,7 +1962,6 @@ async function renderNotificationSettings() {
       <button class="btn btn-primary" id="notify-save">Save changes</button>
       <button class="btn" id="notify-test">Send test notification</button>
       <a href="#/settings/wording" class="btn btn-ghost btn-sm">Message wording →</a>
-      <a href="#/settings" class="btn btn-ghost btn-sm">← Back</a>
     </div>
     <div id="notify-result"></div>
   `;
