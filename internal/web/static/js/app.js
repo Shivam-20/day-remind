@@ -5,7 +5,16 @@ const state = {
   search: '',
   listFilter: '',
   searchFocus: false,
+  // Session-scoped unlock state for hidden reminders: ids revealed via the
+  // privacy password and their full payloads. Cleared by a page reload.
+  revealed: new Set(),
+  revealedData: new Map(),
 };
+
+document.addEventListener('click', (event) => {
+  const sort = document.getElementById('rem-sort');
+  if (sort?.open && !sort.contains(event.target)) sort.open = false;
+});
 
 function allRoutes() {
   return {
@@ -15,6 +24,7 @@ function allRoutes() {
     '/settings': renderSettings,
     '/settings/vacation': renderVacationSettings,
     '/settings/notifications': renderNotificationSettings,
+    '/settings/privacy': renderPrivacySettings,
     // The old duplicate wording page now lands on the single wording screen.
     '/settings/templates': () => renderMessageWording(),
     '/admin': renderAdmin,
@@ -185,18 +195,22 @@ function shellHTML(active, mainHTML, crumbLabel) {
         <header class="topbar">
           <div class="topbar-start">
             <button type="button" class="icon-btn sidebar-top-toggle" data-sidebar-toggle aria-expanded="${sidebarHidden ? 'false' : 'true'}" aria-label="${menuLabel}">${actionIconSVG('menu')}</button>
-            <span class="topbar-crumb">${escapeHTML(crumb)} <span>· ${new Date().toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}</span></span>
+            <span class="topbar-crumb">${escapeHTML(crumb)} <span>${new Date().toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}</span></span>
             ${isAdmin() ? '<span class="badge-admin">Admin</span>' : ''}
           </div>
-          <button type="button" class="topbar-search" id="topbar-search">
-            ${iconHTML('search')}
-            Search reminders…
-            <kbd>⌘K</kbd>
-          </button>
-          <button class="btn btn-sm btn-with-icon" id="insta-reminder-top" aria-label="Insta reminder" title="Insta reminder (I)">${actionIconSVG('zap')}<span class="btn-label">Insta</span></button>
-          <button class="btn btn-primary btn-sm btn-with-icon" id="add-reminder-top">${iconHTML('plus')}<span class="btn-label">New reminder</span></button>
+          <div class="topbar-actions">
+            ${active !== '/reminders' ? `<button type="button" class="topbar-search" id="topbar-search" aria-label="Search reminders" title="Search reminders">
+              ${iconHTML('search')}<span class="search-label">Search reminders…</span><kbd>⌘K</kbd>
+            </button>` : ''}
+            ${active !== '/lists' && !active.startsWith('/settings') ? `
+              ${active !== '/reminders' ? `<button type="button" class="btn btn-sm btn-with-icon topbar-insta" id="insta-reminder-top" aria-label="Insta reminder" title="Insta reminder (I)">${actionIconSVG('zap')}<span class="btn-label">Insta</span></button>` : ''}
+              <button type="button" class="btn btn-primary btn-sm btn-with-icon topbar-new" id="add-reminder-top" aria-label="New reminder">${iconHTML('plus')}<span class="btn-label">New<span class="new-label-extra"> reminder</span></span></button>` : ''}
+          </div>
         </header>
-        <main id="main" class="page">${mainHTML}</main>
+        <main id="main" class="page${active.startsWith('/settings/') ? ' settings-detail-page' : ''}">
+          ${active.startsWith('/settings/') ? `<a class="settings-back" href="#/settings">${actionIconSVG('arrow-left')}Settings</a>` : ''}
+          ${mainHTML}
+        </main>
       </div>
     </div>
     <nav class="bottom-nav" aria-label="Mobile">
@@ -325,6 +339,121 @@ function confirmDeleteReminder(id, onConfirm) {
   });
 }
 
+// ---------------------------------------------------------------- privacy password
+
+// promptPrivacyPassword asks for the account privacy password in a drawer and
+// hands the entered value to onSubmit. The drawer stays open on failure so the
+// user can retry.
+function promptPrivacyPassword({ title, message, submitLabel }, onSubmit) {
+  const drawer = openDrawer(title, `
+    ${message ? `<p style="margin-top:0">${escapeHTML(message)}</p>` : ''}
+    <div class="field">
+      <label for="privacy-pw"><span class="form-label-icon">${actionIconSVG('lock')}Privacy password</span></label>
+      <input id="privacy-pw" type="password" autocomplete="off" required>
+    </div>
+  `, `<button class="btn" type="button" data-close-drawer>Cancel</button><button class="btn btn-primary" id="privacy-pw-go">${escapeHTML(submitLabel)}</button>`);
+  const input = drawer.querySelector('#privacy-pw');
+  input?.focus();
+  const submit = drawer.querySelector('#privacy-pw-go');
+  const go = async () => {
+    const pw = input.value;
+    if (!pw) {
+      showToast('Enter the privacy password', 'error');
+      return;
+    }
+    await onSubmit(pw);
+  };
+  submit?.addEventListener('click', go);
+  input?.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
+}
+
+// unlockReminder reveals one hidden reminder for the current session.
+function unlockReminder(id, rerender) {
+  promptPrivacyPassword({
+    title: 'Unlock reminder',
+    message: 'Enter your privacy password to reveal this reminder until the page reloads.',
+    submitLabel: 'Unlock',
+  }, async (pw) => {
+    try {
+      const data = await API.post(`/api/reminders/${id}/unlock`, { password: pw });
+      state.revealed.add(id);
+      state.revealedData.set(id, data);
+      closeDrawer();
+      showToast('Reminder revealed');
+      await rerender();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+}
+
+// unhideReminder removes hiding permanently after a password check.
+function unhideReminder(id, rerender) {
+  promptPrivacyPassword({
+    title: 'Unhide reminder',
+    message: 'Enter your privacy password to remove hiding permanently.',
+    submitLabel: 'Unhide',
+  }, async (pw) => {
+    try {
+      await API.post(`/api/reminders/${id}/unhide`, { password: pw });
+      state.revealed.delete(id);
+      state.revealedData.delete(id);
+      closeDrawer();
+      showToast('Reminder unhidden');
+      await rerender();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+}
+
+// promptUnlockReminder resolves with the full reminder payload after a
+// successful unlock, or null when the user cancels. Used before editing.
+function promptUnlockReminder(id, message) {
+  return new Promise((resolve) => {
+    promptPrivacyPassword({ title: 'Hidden reminder', message, submitLabel: 'Unlock' }, async (pw) => {
+      try {
+        const data = await API.post(`/api/reminders/${id}/unlock`, { password: pw });
+        state.revealed.add(id);
+        state.revealedData.set(id, data);
+        closeDrawer();
+        resolve(data);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  });
+}
+
+// privacyFieldsHTML is the form section for hiding a reminder. Hiding itself
+// is free; the inline password field only appears when the account does not
+// have a privacy password yet.
+function privacyFieldsHTML(privacyEnabled) {
+  return `
+    <fieldset class="field privacy-fields">
+      <legend><span class="form-label-icon">${actionIconSVG('lock')}Privacy</span></legend>
+      <label class="privacy-toggle">
+        <input id="r-hidden" type="checkbox">
+        <span>Hide this reminder${privacyEnabled ? '' : ' <span style="text-transform:none;font-weight:400">(sets your privacy password)</span>'}</span>
+      </label>
+      ${privacyEnabled ? '' : `
+      <div id="r-privacy-pw-wrap" style="display:none">
+        <label class="field-label" for="r-privacy-pw">Privacy password</label>
+        <input id="r-privacy-pw" type="password" autocomplete="new-password" placeholder="Min 8 characters">
+        <p class="privacy-hint">One password for all hidden reminders. You'll need it to unhide — there is no recovery.</p>
+      </div>`}
+    </fieldset>`;
+}
+
+function appendPrivacyToBody(drawer, body) {
+  const hiddenToggle = drawer.querySelector('#r-hidden');
+  if (hiddenToggle?.checked) {
+    body.hidden = true;
+    const pw = drawer.querySelector('#r-privacy-pw')?.value;
+    if (pw) body.privacy_password = pw;
+  }
+}
+
 async function runReminderAction(btn, rerender) {
   const id = btn.dataset.id;
   const action = btn.dataset.action;
@@ -353,10 +482,22 @@ async function runReminderAction(btn, rerender) {
     }
     await API.post(`/api/reminders/${id}/snooze`, { until: until.toISOString() });
   }
+  if (action === 'unlock') {
+    unlockReminder(id, rerender);
+    return;
+  }
+  if (action === 'unhide') {
+    unhideReminder(id, rerender);
+    return;
+  }
   if (action === 'delete') {
     confirmDeleteReminder(id, rerender);
     return;
   }
+  // Any change to a hidden reminder invalidates what was revealed, so the
+  // card re-masks until it is unlocked again.
+  state.revealed.delete(id);
+  state.revealedData.delete(id);
   showToast(action === 'done' ? 'Nice — done' : 'Updated');
   await rerender();
 }
@@ -388,33 +529,33 @@ function bindReminderActions(container, rerender) {
 // ---------------------------------------------------------------- today
 
 function statTilesHTML(m) {
-  const tile = (pill, cls, dotColor, label, num, ctx) => `
+  const tile = (pill, cls, icon, label, num, ctx) => `
     <button class="stat-card stat-tile ${cls}" type="button" data-pill="${pill}">
-      <span class="stat-lbl"><i style="background:${dotColor}" aria-hidden="true"></i>${label}</span>
+      <span class="stat-lbl"><span class="stat-icon" aria-hidden="true">${icon}</span>${label}</span>
       <strong>${num}</strong>
       <span class="stat-ctx">${ctx}</span>
     </button>`;
   return `
-    <div class="stats-row" role="group" aria-label="Summary">
-      ${tile('today', 'accent', 'var(--accent)', 'Due today', m.today, m.todayCtx)}
-      ${tile('overdue', 'danger', 'var(--danger)', 'Overdue', m.overdue, m.overdueCtx)}
-      ${tile('upcoming', '', 'var(--accent-2)', 'Upcoming', m.upcoming, m.upcomingCtx)}
-      ${tile('paused', '', 'var(--text-3)', 'Paused', m.paused, 'resume anytime')}
-      ${tile('done', 'done', 'var(--success)', 'Completed', m.doneWeek, 'this week')}
-    </div>`;
+    <section class="summary-panel" aria-label="Reminder summary">
+      <div class="stats-row summary-stats" role="group" aria-label="Summary">
+        ${tile('today', 'accent', '☀️', 'Due today', m.today, m.todayCtx)}
+        ${tile('overdue', m.overdue ? 'danger' : '', '⏰', 'Overdue', m.overdue, m.overdueCtx)}
+        ${tile('upcoming', 'upcoming', '🗓️', 'Upcoming', m.upcoming, m.upcomingCtx)}
+        ${tile('paused', 'paused', '⏸️', 'Paused', m.paused, 'resume anytime')}
+        ${tile('done', 'done', '✅', 'Completed', m.doneWeek, 'this week')}
+      </div>
+    </section>`;
 }
 
 function bindStatTiles() {
   document.querySelectorAll('.stat-tile[data-pill]').forEach((tile) => {
     tile.addEventListener('click', () => {
       const which = tile.dataset.pill;
-      if (which === 'today') document.getElementById('today-list')?.scrollIntoView({ behavior: 'smooth' });
-      else if (which === 'upcoming') document.getElementById('upcoming-groups')?.scrollIntoView({ behavior: 'smooth' });
-      else {
-        state.filter = which;
-        location.hash = '#/reminders';
-        renderReminders();
-      }
+      state.filter = which === 'done' ? 'done-week' : which;
+      state.search = '';
+      state.listFilter = '';
+      state.listFilterName = '';
+      location.hash = '#/reminders';
     });
   });
 }
@@ -591,7 +732,17 @@ async function renderReminders() {
   await loadReminders(params.toString() ? `?${params}` : '');
 
   let items = state.reminders.slice();
-  if (state.filter !== 'all') items = items.filter((r) => r.status === state.filter);
+  const filterNow = new Date();
+  const summaryFilters = {
+    today: (r) => new Date(r.due_at).toDateString() === filterNow.toDateString()
+      && r.status !== 'done' && r.status !== 'cancelled' && !isOverdue(r),
+    overdue: (r) => isOverdue(r),
+    upcoming: (r) => r.status === 'scheduled' && new Date(r.due_at) > filterNow,
+    'done-week': (r) => r.status === 'done' && r.completed_at
+      && filterNow - new Date(r.completed_at) <= 7 * 86400000,
+  };
+  if (summaryFilters[state.filter]) items = items.filter(summaryFilters[state.filter]);
+  else if (state.filter !== 'all') items = items.filter((r) => r.status === state.filter);
   if (state.listFilter) items = items.filter((r) => r.list_id === state.listFilter);
 
   const sortMode = localStorage.getItem('drRemSort') || 'smart';
@@ -616,8 +767,14 @@ async function renderReminders() {
     paused: state.reminders.filter((r) => r.status === 'paused').length,
     done: state.reminders.filter((r) => r.status === 'done').length,
   };
-  const chips = ['all', 'scheduled', 'paused', 'done'].map((f) =>
-    `<button class="filter-chip ${state.filter === f ? 'active' : ''}" data-filter="${f}"><b>${f === 'all' ? 'All' : f}</b><span class="chip-count">${counts[f]}</span></button>`
+  const filters = ['all', 'scheduled', 'paused', 'done'];
+  const summaryLabels = { today: 'Due today', overdue: 'Overdue', upcoming: 'Upcoming', 'done-week': 'Completed this week' };
+  if (summaryLabels[state.filter]) {
+    filters.push(state.filter);
+    counts[state.filter] = items.length;
+  }
+  const chips = filters.map((f) =>
+    `<button class="filter-chip ${state.filter === f ? 'active' : ''}" data-filter="${f}"><b>${summaryLabels[f] || (f === 'all' ? 'All' : f)}</b><span class="chip-count">${counts[f]}</span></button>`
   ).join('');
 
   const listFilterName = state.listFilter
@@ -636,28 +793,30 @@ async function renderReminders() {
     : (pinnedHTML ? '' : emptyState(q ? 'No matches' : 'No reminders', q ? `Nothing matches “${escapeHTML(q)}”.` : 'Create one to get started.', '', q ? 'search' : 'inbox')));
 
   const main = `
+    <div class="reminders-page">
     <div class="page-header-row">
       <div>
         <h1 class="page-title">All reminders</h1>
-        <p class="page-sub">${items.length} shown · ${state.reminders.length} total</p>
+        <p class="page-sub">${items.length === state.reminders.length ? `${items.length} reminder${items.length === 1 ? '' : 's'}` : `${items.length} of ${state.reminders.length} reminders`}</p>
       </div>
     </div>
     <div class="list-tools">
       <span class="list-tools-search">${actionIconSVG('search')}<input id="list-search" type="search" placeholder="Search by title…" value="${escapeHTML(state.search)}" aria-label="Search reminders"></span>
+      <details class="rem-sort" id="rem-sort">
+        <summary aria-label="Sort reminders">${actionIconSVG('arrow-down-up')}<span>Sort</span>${actionIconSVG('chevron-down')}</summary>
+        <div class="rem-sort-menu" aria-label="Sort order">
+          <div class="rem-sort-heading">Sort by</div>
+          ${[['smart', 'Smart', 'Pinned first, then due date'], ['due', 'Due date', 'Earliest first'], ['newest', 'Newest first', 'Recently created'], ['priority', 'Priority', 'Urgent first'], ['title', 'Title A–Z', 'Alphabetical']].map(([value, label, hint]) => `
+            <button type="button" data-sort-value="${value}" aria-pressed="${sortMode === value}">
+              <span><strong>${label}</strong><small>${hint}</small></span>${sortMode === value ? actionIconSVG('check') : ''}
+            </button>`).join('')}
+        </div>
+      </details>
     </div>
     ${state.listFilter ? `<div class="pill-row"><span class="pill-note">${iconHTML('list')}List: ${escapeHTML(listFilterName)}<button id="clear-list-filter" aria-label="Clear list filter">${actionIconSVG('x')}</button></span></div>` : ''}
-    <div class="filter-row">
-      ${chips}
-      <span class="sort-row"><label class="sort-label" for="rem-sort">${actionIconSVG('arrow-down-up')}<span class="sr-only">Sort</span></label>
-      <select id="rem-sort" aria-label="Sort reminders">
-        <option value="smart"${sortMode === 'smart' ? ' selected' : ''}>Smart (pinned → due)</option>
-        <option value="due"${sortMode === 'due' ? ' selected' : ''}>Due date</option>
-        <option value="newest"${sortMode === 'newest' ? ' selected' : ''}>Newest first</option>
-        <option value="priority"${sortMode === 'priority' ? ' selected' : ''}>Priority</option>
-        <option value="title"${sortMode === 'title' ? ' selected' : ''}>Title A–Z</option>
-      </select></span>
-    </div>
+    <div class="filter-row" role="group" aria-label="Filter reminders">${chips}</div>
     ${groupedHTML}
+    </div>
   `;
   document.getElementById('app').innerHTML = shellHTML('/reminders', main);
   bindShell('/reminders');
@@ -672,9 +831,16 @@ async function renderReminders() {
   let debounce = null;
   searchInput?.addEventListener('input', () => {
     clearTimeout(debounce);
-    debounce = setTimeout(() => {
+    debounce = setTimeout(async () => {
+      const keepFocus = document.activeElement === searchInput;
+      const cursor = searchInput.selectionStart;
       state.search = searchInput.value;
-      renderReminders();
+      await renderReminders();
+      if (keepFocus) {
+        const input = document.getElementById('list-search');
+        input?.focus();
+        if (cursor != null) input?.setSelectionRange(cursor, cursor);
+      }
     }, 300);
   });
   document.querySelectorAll('[data-filter]').forEach((chip) => {
@@ -683,9 +849,17 @@ async function renderReminders() {
       renderReminders();
     });
   });
-  document.getElementById('rem-sort')?.addEventListener('change', (e) => {
-    localStorage.setItem('drRemSort', e.target.value);
-    renderReminders();
+  document.querySelectorAll('[data-sort-value]').forEach((option) => {
+    option.addEventListener('click', () => {
+      localStorage.setItem('drRemSort', option.dataset.sortValue);
+      renderReminders();
+    });
+  });
+  document.getElementById('rem-sort')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.currentTarget.open = false;
+      e.currentTarget.querySelector('summary')?.focus();
+    }
   });
   document.getElementById('clear-list-filter')?.addEventListener('click', () => {
     state.listFilter = '';
@@ -705,53 +879,53 @@ async function renderSettings(route = '/settings') {
     await renderNotificationSettings();
     return;
   }
+  if (route === '/settings/privacy') {
+    await renderPrivacySettings();
+    return;
+  }
   let notifyCfg = {};
   try { notifyCfg = await API.get('/api/me/notify'); } catch {}
   const emailStatus = notifyCfg.email_enabled ? 'Email on' : (notifyCfg.channels?.email_configured ? 'Email off' : 'Not configured');
   const tgStatus = notifyCfg.telegram_linked ? 'Telegram linked' : 'Not linked';
+  const settingLink = (href, icon, tone, title, description, status = '') => `
+    <a class="setting-row" href="${href}">
+      <span class="setting-icon ${tone}" aria-hidden="true">${actionIconSVG(icon)}</span>
+      <span class="setting-copy"><strong>${title}</strong><span>${description}</span>${status ? `<small>${escapeHTML(status)}</small>` : ''}</span>
+      <span class="setting-arrow" aria-hidden="true">${actionIconSVG('chevron-right')}</span>
+    </a>`;
   const main = `
+    <div class="settings-home">
     <h1 class="page-title">Settings</h1>
-    <p class="page-sub">Manage your account and preferences</p>
-    <div class="settings-grid">
-      <div class="card settings-card" data-href="#/settings/notifications">
-        <h3>${iconHTML('bell')}Notifications</h3>
-        <p>Email and Telegram delivery, plus how far ahead to warn you.</p>
-        <p class="settings-card-status">${escapeHTML(emailStatus)} · ${escapeHTML(tgStatus)}</p>
+    <p class="page-sub">Manage your account and preferences.</p>
+    <section class="setting-group"><h2>Reminders and delivery</h2><div class="setting-list">
+      ${settingLink('#/settings/notifications', 'bell', 'warm', 'Notifications', 'Email, Telegram and advance warnings', emailStatus + ' · ' + tgStatus)}
+      ${settingLink('#/settings/wording', 'mail', 'rose', 'Message wording', 'Choose how reminder messages read')}
+      ${settingLink('#/settings/vacation', 'moon', 'violet', 'Vacation &amp; pause', 'Pause notifications while you are away', state.user?.notifications_paused ? 'Notifications paused' : '')}
+    </div></section>
+    <section class="setting-group"><h2>Account and privacy</h2><div class="setting-list">
+      <button type="button" class="setting-row" id="open-profile">
+        <span class="setting-icon blue" aria-hidden="true">${actionIconSVG('panel')}</span>
+        <span class="setting-copy"><strong>Profile</strong><span>${escapeHTML(state.user.email)} · ${escapeHTML(state.user.timezone)}</span></span>
+        <span class="setting-arrow" aria-hidden="true">${actionIconSVG('chevron-right')}</span>
+      </button>
+      ${settingLink('#/settings/privacy', 'lock', 'green', 'Privacy', 'Protect hidden reminders with a password', state.user?.privacy_enabled ? 'Password set' : 'Password not set')}
+    </div></section>
+    <section class="setting-group"><h2>Data and connections</h2><div class="setting-list">
+      <div class="setting-row setting-export">
+        <span class="setting-icon blue" aria-hidden="true">${actionIconSVG('download')}</span>
+        <span class="setting-copy"><strong>Data export</strong><span>Download your reminders</span></span>
+        <span class="setting-export-actions"><a href="${API.url('/api/export/json')}" download>JSON</a><a href="${API.url('/api/export/ical')}" download>iCal</a></span>
       </div>
-      <div class="card settings-card" data-href="#/settings/wording">
-        <h3>${iconHTML('mail')}Message wording</h3>
-        <p>Customise how your reminders read, or keep the defaults.</p>
+      <div class="setting-row setting-disabled">
+        <span class="setting-icon neutral" aria-hidden="true">${actionIconSVG('calendar')}</span>
+        <span class="setting-copy"><strong>Google sync</strong><span>Connect Google Calendar</span></span>
+        <span class="setting-soon">Coming soon</span>
       </div>
-      <div class="card settings-card" data-href="#/settings/vacation">
-        <h3>${iconHTML('moon')}Vacation &amp; pause</h3>
-        <p>Pause all notifications or review paused reminders.</p>
-        ${state.user?.notifications_paused ? '<p class="settings-card-status" style="color:var(--danger)">Notifications paused</p>' : ''}
-      </div>
-      <div class="card settings-card" id="open-profile">
-        <h3>${iconHTML('panel')}Profile</h3>
-        <p>${escapeHTML(state.user.email)} · ${escapeHTML(state.user.timezone)}</p>
-        <p class="settings-card-status">Name, timezone, password</p>
-      </div>
-      <div class="card settings-card">
-        <h3>${iconHTML('download')}Data export</h3>
-        <p>Download a backup of all your reminders.</p>
-        <div class="settings-actions" style="margin-top:10px">
-          <a class="btn btn-sm" href="${API.url('/api/export/json')}" download>JSON</a>
-          <a class="btn btn-sm" href="${API.url('/api/export/ical')}" download>iCal</a>
-        </div>
-      </div>
-      <div class="card settings-card is-dead">
-        <h3>${iconHTML('mail')}Google / Gmail sync</h3>
-        <p>Connect Google for calendar sync.</p>
-        <span class="soon">Coming soon</span>
-      </div>
+    </div></section>
     </div>
   `;
   document.getElementById('app').innerHTML = shellHTML('/settings', main);
   bindShell('/settings');
-  document.querySelectorAll('[data-href]').forEach((card) => {
-    card.addEventListener('click', () => { location.hash = card.dataset.href; });
-  });
   document.getElementById('open-profile')?.addEventListener('click', openProfileDrawer);
 }
 
@@ -831,7 +1005,6 @@ async function renderVacationSettings() {
         ? `<button class="btn btn-primary" id="resume-all">Resume notifications</button>`
         : `<div class="field"><label for="pause-until">Resume on (optional)</label><input id="pause-until" type="datetime-local"></div><button class="btn btn-primary" id="pause-all">Pause notifications</button>`}
     </div>
-    <a href="#/settings" class="btn btn-ghost btn-sm">← Back to settings</a>
   `;
   document.getElementById('app').innerHTML = shellHTML('/settings/vacation', main);
   bindShell('/settings/vacation');
@@ -855,6 +1028,60 @@ async function renderVacationSettings() {
     } catch (err) {
       showToast(err.message, 'error');
     }
+  });
+}
+
+async function renderPrivacySettings() {
+  const enabled = !!state.user?.privacy_enabled;
+  const main = `
+    <h1 class="page-title">Privacy</h1>
+    <p class="page-sub">One privacy password unlocks every hidden reminder.</p>
+    <div class="card" style="margin-bottom:16px">
+      <p style="margin:0 0 12px">Status: <strong>${enabled ? 'Privacy password set' : 'Not set'}</strong></p>
+      ${enabled ? `
+        <div class="field"><label for="privacy-current">Current privacy password</label><input id="privacy-current" type="password" autocomplete="off"></div>
+        <div class="field"><label for="privacy-new">New privacy password</label><input id="privacy-new" type="password" autocomplete="new-password" placeholder="Min 8 characters"></div>
+        <p class="privacy-hint" style="margin:0 0 12px">Removing the password needs all reminders unhidden first. There is no recovery — a forgotten password means deleting and recreating hidden reminders.</p>
+        <button class="btn btn-primary" id="privacy-save">Change privacy password</button>
+        <button class="btn btn-danger" id="privacy-remove">Remove</button>
+      ` : `
+        <div class="field"><label for="privacy-new">Privacy password</label><input id="privacy-new" type="password" autocomplete="new-password" placeholder="Min 8 characters"></div>
+        <p class="privacy-hint" style="margin:0 0 12px">Needed to unhide hidden reminders. There is no recovery — a forgotten password means deleting and recreating hidden reminders.</p>
+        <button class="btn btn-primary" id="privacy-save">Set privacy password</button>
+      `}
+    </div>
+  `;
+  document.getElementById('app').innerHTML = shellHTML('/settings/privacy', main);
+  bindShell('/settings/privacy');
+  document.getElementById('privacy-save')?.addEventListener('click', async () => {
+    const body = { new_password: document.getElementById('privacy-new').value };
+    const cur = document.getElementById('privacy-current')?.value;
+    if (cur) body.current_password = cur;
+    try {
+      await API.post('/api/me/privacy', body);
+      state.user = await API.get('/api/me');
+      showToast(enabled ? 'Privacy password changed' : 'Privacy password set');
+      renderPrivacySettings();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+  document.getElementById('privacy-remove')?.addEventListener('click', () => {
+    promptPrivacyPassword({
+      title: 'Remove privacy password',
+      message: 'Hidden reminders must be unhidden first. Enter the privacy password to remove it.',
+      submitLabel: 'Remove',
+    }, async (pw) => {
+      try {
+        await API.delete('/api/me/privacy', { password: pw });
+        state.user = await API.get('/api/me');
+        closeDrawer();
+        showToast('Privacy password removed');
+        renderPrivacySettings();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
   });
 }
 
@@ -974,6 +1201,10 @@ function reminderFormFields({ title, description, due, recurrence, priority }) {
 function bindReminderForm(drawer) {
   bindDueFields(drawer);
   bindChoiceControls(drawer);
+  drawer.querySelector('#r-hidden')?.addEventListener('change', (e) => {
+    const wrap = drawer.querySelector('#r-privacy-pw-wrap');
+    if (wrap) wrap.style.display = e.target.checked ? '' : 'none';
+  });
 }
 
 async function openCreateDrawer(defaultDate) {
@@ -986,6 +1217,7 @@ async function openCreateDrawer(defaultDate) {
   const drawer = openDrawer('New reminder', `
     ${reminderFormFields({ due: defaultDue })}
     ${listPickerHTML(lists, '')}
+    ${privacyFieldsHTML(state.user?.privacy_enabled)}
   `, `<button class="btn" type="button" data-close-drawer>Cancel</button><button class="btn btn-primary" id="save-reminder">Save reminder</button>`);
   bindReminderForm(drawer);
   drawer.querySelector('#save-reminder').addEventListener('click', async () => {
@@ -1005,6 +1237,7 @@ async function openCreateDrawer(defaultDate) {
     };
     const listId = document.getElementById('r-list')?.value;
     if (listId) body.list_id = listId;
+    appendPrivacyToBody(drawer, body);
     try {
       await API.post('/api/reminders', body);
       closeDrawer();
@@ -1023,17 +1256,38 @@ async function openReminderDrawer(id) {
   let subtasks = [];
   let comments = [];
   try {
-    [reminder, lists, subtasks, comments] = await Promise.all([
+    [reminder, lists] = await Promise.all([
       API.get(`/api/reminders/${id}`),
       fetchUserLists(),
-      API.get(`/api/reminders/${id}/subtasks`).then((d) => d.subtasks || []).catch(() => []),
-      API.get(`/api/reminders/${id}/comments`).then((d) => d.comments || []).catch(() => []),
     ]);
   } catch (err) {
     showToast(err.message, 'error');
     return;
   }
+  // A hidden reminder only opens after unlocking; subtasks and comments are
+  // locked server-side until then.
+  if (reminder.hidden) {
+    const cached = state.revealedData.get(id);
+    const full = cached || await promptUnlockReminder(id, 'Enter your privacy password to edit this hidden reminder.');
+    if (!full) return;
+    reminder = full;
+  }
+  try {
+    [subtasks, comments] = await Promise.all([
+      API.get(`/api/reminders/${id}/subtasks`).then((d) => d.subtasks || []).catch(() => []),
+      API.get(`/api/reminders/${id}/comments`).then((d) => d.comments || []).catch(() => []),
+    ]);
+  } catch {
+    subtasks = [];
+    comments = [];
+  }
   const due = new Date(reminder.due_at);
+  const privacySection = reminder.hidden
+    ? `<div class="privacy-banner">
+        <span>${iconHTML('lock')}Hidden — masked until unlocked</span>
+        <button type="button" class="btn btn-sm" id="unhide-from-drawer">Unhide</button>
+      </div>`
+    : privacyFieldsHTML(state.user?.privacy_enabled);
   const drawer = openDrawer('Edit reminder', `
     ${reminderFormFields({
       title: reminder.title,
@@ -1043,6 +1297,7 @@ async function openReminderDrawer(id) {
       priority: reminder.priority,
     })}
     ${listPickerHTML(lists, reminder.list_id)}
+    ${privacySection}
     <dl class="detail-list">
       <dt>Status</dt><dd>${escapeHTML(reminder.status)}</dd>
       <dt>Created</dt><dd>${escapeHTML(new Date(reminder.created_at).toLocaleDateString())}</dd>
@@ -1052,6 +1307,10 @@ async function openReminderDrawer(id) {
   `, `<button class="btn" type="button" data-close-drawer>Cancel</button><button class="btn btn-primary" id="save-reminder">Save changes</button>`);
   bindReminderForm(drawer);
   bindDrawerExtras(drawer, id);
+  drawer.querySelector('#unhide-from-drawer')?.addEventListener('click', () => {
+    unhideReminder(id, () => renderApp(location.hash.replace('#', '') || '/today'));
+    return;
+  });
   drawer.querySelector('#save-reminder').addEventListener('click', async () => {
     const title = document.getElementById('r-title').value.trim();
     const dueLocal = readDueLocal(drawer);
@@ -1069,8 +1328,11 @@ async function openReminderDrawer(id) {
     };
     const listId = document.getElementById('r-list')?.value;
     if (listId) body.list_id = listId;
+    appendPrivacyToBody(drawer, body);
     try {
       await API.patch(`/api/reminders/${id}`, body);
+      state.revealed.delete(id);
+      state.revealedData.delete(id);
       closeDrawer();
       showToast('Reminder updated');
       const route = location.hash.replace('#', '') || '/today';
@@ -1111,6 +1373,7 @@ async function renderNewReminderPage(route) {
         ${reminderFormFields({ due: defaultDue })}
         <input type="hidden" id="r-title-handoff" value="${escapeHTML(handoffTitle)}">
         ${listPickerHTML(lists, '')}
+        ${privacyFieldsHTML(state.user?.privacy_enabled)}
         <div class="pagefoot">
           <button type="submit" class="btn btn-primary btn-with-icon" id="save-reminder-page">${actionIconSVG('check')}<span class="btn-label">Save reminder</span></button>
           <button type="button" class="btn" id="cancel-new-reminder">Cancel</button>
@@ -1149,6 +1412,7 @@ async function renderNewReminderPage(route) {
     };
     const listId = form.querySelector('#r-list')?.value;
     if (listId) body.list_id = listId;
+    appendPrivacyToBody(form, body);
     const saveBtn = form.querySelector('#save-reminder-page');
     saveBtn.disabled = true;
     try {
@@ -1698,7 +1962,6 @@ async function renderNotificationSettings() {
       <button class="btn btn-primary" id="notify-save">Save changes</button>
       <button class="btn" id="notify-test">Send test notification</button>
       <a href="#/settings/wording" class="btn btn-ghost btn-sm">Message wording →</a>
-      <a href="#/settings" class="btn btn-ghost btn-sm">← Back</a>
     </div>
     <div id="notify-result"></div>
   `;
