@@ -14,6 +14,14 @@ const state = {
 document.addEventListener('click', (event) => {
   const sort = document.getElementById('rem-sort');
   if (sort?.open && !sort.contains(event.target)) sort.open = false;
+  const picker = document.querySelector('.vacation-picker');
+  if (picker && !event.composedPath().includes(picker)) {
+    const popup = picker.querySelector('.vacation-popover');
+    if (popup && !popup.hidden) {
+      popup.hidden = true;
+      picker.querySelector('.vacation-trigger').setAttribute('aria-expanded', 'false');
+    }
+  }
 });
 
 function allRoutes() {
@@ -931,6 +939,9 @@ async function renderSettings(route = '/settings') {
 
 function openProfileDrawer() {
   const drawer = openDrawer('Profile', `
+    <section class="profile-section" aria-labelledby="profile-details-title">
+    <h3 id="profile-details-title">Account details</h3>
+    <p class="profile-description">Update your name and display timezone.</p>
     <div class="field">
       <label for="p-name">Display name</label>
       <input id="p-name" value="${escapeHTML(state.user.display_name || '')}" maxlength="80">
@@ -941,19 +952,31 @@ function openProfileDrawer() {
       <datalist id="p-tz-list">
         ${['Asia/Kolkata', 'Asia/Dubai', 'Asia/Singapore', 'Europe/London', 'Europe/Berlin', 'America/New_York', 'America/Chicago', 'America/Los_Angeles', 'Australia/Sydney', 'UTC'].map((z) => `<option value="${z}"></option>`).join('')}
       </datalist>
-      <p class="channel-sub" style="margin:6px 0 0">Times are shown in this zone. Pick from the list or type any IANA zone.</p>
+      <p class="profile-hint">Pick from the list or enter an IANA timezone.</p>
     </div>
-    <div class="settings-actions" style="margin-top:4px">
-      <button class="btn btn-primary btn-sm" id="p-save">Save profile</button>
+    <div class="profile-actions">
+      <button class="btn btn-primary" id="p-save">Save profile</button>
     </div>
-
-    <div class="sec-head" style="margin-top:24px"><h2>Change password</h2></div>
+    </section>
+    <section class="profile-section" aria-labelledby="profile-password-title">
+    <h3 id="profile-password-title">Change password</h3>
+    <p class="profile-description">Changing your password signs you out everywhere else.</p>
     <div class="field"><label for="p-cur">Current password</label><input id="p-cur" type="password" autocomplete="current-password"></div>
     <div class="field"><label for="p-new">New password</label><input id="p-new" type="password" autocomplete="new-password" minlength="8" placeholder="At least 8 characters"></div>
     <div class="field"><label for="p-new2">Repeat new password</label><input id="p-new2" type="password" autocomplete="new-password"></div>
-    <p class="channel-sub" style="margin:0 0 12px">Changing it signs you out everywhere else.</p>
-    <button class="btn btn-sm" id="p-pass">Change password</button>
+    <div class="profile-actions"><button class="btn" id="p-pass">Change password</button></div>
+    </section>
   `, '<button class="btn" type="button" data-close-drawer>Close</button>');
+  drawer.classList.add('profile-drawer');
+  drawer.setAttribute('aria-label', 'Profile');
+  const header = drawer.querySelector('.drawer-header');
+  const heading = header.querySelector('h2');
+  heading.removeAttribute('style');
+  const title = document.createElement('div');
+  title.className = 'profile-header-title';
+  title.innerHTML = '<span class="setting-icon blue" aria-hidden="true">' + actionIconSVG('panel') + '</span>';
+  heading.replaceWith(title);
+  title.append(heading);
 
   drawer.querySelector('#p-save').addEventListener('click', async () => {
     const body = {};
@@ -995,19 +1018,290 @@ function openProfileDrawer() {
   });
 }
 
+function vacationZoneParts(date, zone) {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(date);
+  const get = (type) => parts.find((part) => part.type === type)?.value;
+  return { date: `${get('year')}-${get('month')}-${get('day')}`, time: `${get('hour')}:${get('minute')}` };
+}
+
+function vacationUntilISO(day, time, zone) {
+  const target = Date.parse(day + 'T' + time + ':00Z');
+  if (!Number.isFinite(target)) return '';
+  let instant = target;
+  for (let i = 0; i < 4; i++) {
+    const parts = vacationZoneParts(new Date(instant), zone);
+    const wall = Date.parse(parts.date + 'T' + parts.time + ':00Z');
+    if (wall === target) return new Date(instant).toISOString();
+    instant += target - wall;
+  }
+  return '';
+}
+
+function bindVacationPicker() {
+  const picker = document.querySelector('.vacation-picker');
+  if (!picker) return () => '';
+  const zone = safeTimeZone(state.user?.timezone) || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const today = vacationZoneParts(new Date(), zone).date;
+  let selected = '';
+  let month = parseYMD(today);
+  const calendar = picker.querySelector('.vacation-calendar');
+  const time = picker.querySelector('#pause-time');
+  const summary = picker.querySelector('.vacation-selection');
+  const trigger = picker.querySelector('.vacation-trigger');
+  const popup = picker.querySelector('.vacation-popover');
+  const close = () => {
+    popup.hidden = true;
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.focus();
+  };
+  const refresh = () => {
+    calendar.innerHTML = dueCalendarHTML(selected, month, today);
+    const label = calendar.querySelector('.due-cal-label');
+    const firstYear = Number(today.slice(0, 4));
+    const makeSelector = (kind, value, options) => {
+      const control = document.createElement('div');
+      control.className = 'vacation-select-control';
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'vacation-select vacation-' + kind;
+      const selectedOption = options.find((option) => option.value === value);
+      button.textContent = (selectedOption.shortLabel || selectedOption.label) + ' ▾';
+      button.setAttribute('aria-label', kind[0].toUpperCase() + kind.slice(1) + ': ' + button.textContent.slice(0, -2));
+      button.setAttribute('aria-haspopup', 'listbox');
+      button.setAttribute('aria-expanded', 'false');
+      const menu = document.createElement('div');
+      menu.className = 'vacation-select-menu vacation-' + kind + '-menu';
+      menu.setAttribute('role', 'listbox');
+      menu.setAttribute('aria-label', kind === 'month' ? 'Month' : 'Year');
+      menu.hidden = true;
+      options.forEach((item) => {
+        const option = document.createElement('button');
+        option.type = 'button';
+        option.tabIndex = -1;
+        option.setAttribute('role', 'option');
+        option.setAttribute('aria-selected', String(item.value === value));
+        option.dataset.vacationChoice = String(item.value);
+        option.disabled = Boolean(item.disabled);
+        option.textContent = item.label;
+        menu.append(option);
+      });
+      control.append(button, menu);
+      return control;
+    };
+    const months = Array.from({ length: 12 }, (_, i) => ({
+      value: i,
+      label: new Date(2024, i, 1).toLocaleDateString(undefined, { month: 'long' }),
+      shortLabel: new Date(2024, i, 1).toLocaleDateString(undefined, { month: 'short' }),
+      disabled: month.getFullYear() === firstYear && i < Number(today.slice(5, 7)) - 1,
+    }));
+    const years = Array.from({ length: Math.max(100, month.getFullYear() - firstYear) + 1 },
+      (_, i) => ({ value: firstYear + i, label: String(firstYear + i) }));
+    const selectors = document.createElement('div');
+    selectors.className = 'vacation-date-selectors';
+    selectors.append(makeSelector('month', month.getMonth(), months), makeSelector('year', month.getFullYear(), years));
+    label.replaceWith(selectors);
+    calendar.querySelectorAll('[data-due-pick]').forEach((button) => {
+      button.disabled = button.dataset.duePick < today;
+      button.setAttribute('aria-pressed', String(button.dataset.duePick === selected));
+    });
+    const monthKey = localDateParts(month).date.slice(0, 7);
+    calendar.querySelector('[data-due-month-shift="-1"]').disabled = monthKey <= today.slice(0, 7);
+    picker.querySelector('.vacation-time').hidden = !selected;
+    summary.textContent = selected
+      ? parseYMD(selected).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }) + ' · ' + time.value
+      : 'No end date';
+    picker.querySelectorAll('[data-pause-quick]').forEach((button) => {
+      button.setAttribute('aria-pressed', String(button.dataset.pauseQuick === 'none' && !selected));
+    });
+  };
+  const positionPopup = () => {
+    const rect = trigger.getBoundingClientRect();
+    const nav = document.querySelector('.bottom-nav')?.getBoundingClientRect();
+    const bottom = nav && nav.height && nav.top > rect.bottom && nav.top < window.innerHeight
+      ? nav.top : window.innerHeight;
+    const below = bottom - rect.bottom - 12;
+    const above = rect.top - 12;
+    const opensUp = below < popup.scrollHeight && above > below;
+    popup.classList.toggle('opens-up', opensUp);
+    popup.style.maxHeight = Math.max(140, Math.min(460, opensUp ? above : below)) + 'px';
+  };
+  picker.querySelector('.vacation-zone').textContent = zone;
+  const closeMenus = () => {
+    calendar.querySelectorAll('.vacation-select-control').forEach((control) => {
+      control.querySelector('.vacation-select-menu').hidden = true;
+      control.querySelector('.vacation-select').setAttribute('aria-expanded', 'false');
+    });
+  };
+  const openMenu = (control) => {
+    const menu = control.querySelector('.vacation-select-menu');
+    closeMenus();
+    menu.hidden = false;
+    control.querySelector('.vacation-select').setAttribute('aria-expanded', 'true');
+    const current = menu.querySelector('[aria-selected="true"]');
+    menu.scrollTop = current.offsetTop - (menu.clientHeight - current.offsetHeight) / 2;
+    current.focus();
+  };
+  const choosePeriod = (kind, value) => {
+    month = kind === 'year' ? new Date(value, month.getMonth(), 1) : new Date(month.getFullYear(), value, 1);
+    if (localDateParts(month).date.slice(0, 7) < today.slice(0, 7)) month = parseYMD(today);
+    refresh();
+    calendar.querySelector('.vacation-' + kind)?.focus({ preventScroll: true });
+  };
+  picker.addEventListener('click', (event) => {
+    const option = event.target.closest('[data-vacation-choice]');
+    if (option) {
+      const kind = option.closest('.vacation-select-menu').getAttribute('aria-label').toLowerCase();
+      choosePeriod(kind, Number(option.dataset.vacationChoice));
+      return;
+    }
+    const select = event.target.closest('.vacation-select');
+    if (select) {
+      const control = select.closest('.vacation-select-control');
+      if (control.querySelector('.vacation-select-menu').hidden) openMenu(control);
+      else closeMenus();
+      return;
+    }
+    closeMenus();
+    if (event.target.closest('.vacation-trigger')) {
+      if (!popup.hidden) close();
+      else {
+        month = parseYMD(selected || today);
+        refresh();
+        popup.hidden = false;
+        trigger.setAttribute('aria-expanded', 'true');
+        positionPopup();
+        const focusDay = selected || today;
+        calendar.querySelector(`[data-due-pick="${focusDay}"]`)?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (event.target.closest('.vacation-done')) {
+      close();
+      return;
+    }
+    const pick = event.target.closest('[data-due-pick]');
+    const shift = event.target.closest('[data-due-month-shift]');
+    const quick = event.target.closest('[data-pause-quick]');
+    let focusSelector = '';
+    if (pick) {
+      selected = pick.dataset.duePick;
+      month = parseYMD(selected);
+      focusSelector = `[data-due-pick="${selected}"]`;
+    } else if (shift) {
+      month = new Date(month.getFullYear(), month.getMonth() + Number(shift.dataset.dueMonthShift), 1);
+      focusSelector = `[data-due-month-shift="${shift.dataset.dueMonthShift}"]`;
+    } else if (quick) {
+      if (quick.dataset.pauseQuick === 'none') {
+        selected = '';
+        month = parseYMD(today);
+      }
+      else {
+        const date = parseYMD(today);
+        date.setDate(date.getDate() + Number(quick.dataset.pauseQuick));
+        selected = localDateParts(date).date;
+        month = date;
+      }
+    } else return;
+    refresh();
+    if (focusSelector) calendar.querySelector(focusSelector)?.focus({ preventScroll: true });
+  });
+  picker.addEventListener('focusout', (event) => {
+    const control = event.target.closest('.vacation-select-control');
+    if (control && !control.contains(event.relatedTarget)) closeMenus();
+  });
+  picker.addEventListener('keydown', (event) => {
+    const control = event.target.closest('.vacation-select-control');
+    const menu = control?.querySelector('.vacation-select-menu');
+    if (menu && !menu.hidden) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeMenus();
+        control.querySelector('.vacation-select').focus();
+        return;
+      }
+      if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
+        event.preventDefault();
+        const options = [...menu.querySelectorAll('[role="option"]:not(:disabled)')];
+        const index = options.indexOf(document.activeElement);
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
+          : Math.max(0, Math.min(options.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
+        options[next].focus();
+        return;
+      }
+    }
+    if (event.target.closest('.vacation-select') && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
+      event.preventDefault();
+      openMenu(control);
+      return;
+    }
+    if (event.key === 'Escape' && !popup.hidden) {
+      event.preventDefault();
+      close();
+    }
+    const day = event.target.closest('[data-due-pick]');
+    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key];
+    if (!day || !step) return;
+    event.preventDefault();
+    const next = parseYMD(day.dataset.duePick);
+    next.setDate(next.getDate() + step);
+    const key = localDateParts(next).date;
+    if (key < today) return;
+    month = next;
+    refresh();
+    calendar.querySelector(`[data-due-pick="${key}"]`)?.focus();
+  });
+  time.addEventListener('input', refresh);
+  refresh();
+  return () => {
+    if (!selected) return '';
+    const iso = vacationUntilISO(selected, time.value, zone);
+    if (!iso || new Date(iso) <= new Date()) throw new Error('Choose a valid resume time in the future.');
+    return iso;
+  };
+}
+
 async function renderVacationSettings() {
   const main = `
     <h1 class="page-title">Vacation &amp; pause</h1>
     <p class="page-sub">Pause all outbound notifications while you're away.</p>
-    <div class="card" style="margin-bottom:16px">
-      <p style="margin:0 0 12px">Status: <strong>${state.user.notifications_paused ? 'Paused' : 'Active'}</strong></p>
+    <div class="card vacation-card">
+      <div class="vacation-status"><span class="setting-icon violet" aria-hidden="true">${actionIconSVG('moon')}</span>
+        <div><strong>Notification pause</strong><span>Manage delivery while you’re away</span></div>
+        <span class="vacation-status-badge ${state.user.notifications_paused ? 'is-paused' : ''}">${state.user.notifications_paused ? 'Paused' : 'Active'}</span>
+      </div>
       ${state.user.notifications_paused
-        ? `<button class="btn btn-primary" id="resume-all">Resume notifications</button>`
-        : `<div class="field"><label for="pause-until">Resume on (optional)</label><input id="pause-until" type="datetime-local"></div><button class="btn btn-primary" id="pause-all">Pause notifications</button>`}
+        ? `<div class="vacation-actions"><button class="btn btn-primary" id="resume-all">Resume notifications</button></div>`
+        : `<div class="vacation-actions">
+          <div class="vacation-picker">
+          <div class="vacation-picker-head"><strong>Resume on</strong></div>
+          <div class="vacation-picker-anchor">
+          <button type="button" class="vacation-trigger" aria-haspopup="dialog" aria-expanded="false" aria-controls="vacation-popover">
+            ${actionIconSVG('calendar')}<span class="vacation-selection">No end date</span>${actionIconSVG('chevron-down')}
+          </button>
+          <div class="vacation-popover" id="vacation-popover" role="dialog" aria-label="Choose resume date" hidden>
+          <div class="vacation-quick" role="group" aria-label="Resume date shortcuts">
+            <button type="button" data-pause-quick="none">No end date</button>
+            <button type="button" data-pause-quick="1">Tomorrow</button>
+            <button type="button" data-pause-quick="7">In a week</button>
+          </div>
+          <div class="vacation-calendar"></div>
+          <div class="vacation-time" hidden><label for="pause-time">Resume time</label><input id="pause-time" type="time" value="09:00" required></div>
+          <p class="vacation-hint">Times use <span class="vacation-zone"></span>. Leave no end date to resume manually.</p>
+          <button type="button" class="btn btn-primary btn-sm vacation-done">Done</button>
+          </div>
+          </div>
+          </div><button class="btn btn-primary" id="pause-all">Pause notifications</button>
+        </div>
+        <p class="vacation-help">Choose a resume date or leave it open until you return.</p>`}
     </div>
   `;
   document.getElementById('app').innerHTML = shellHTML('/settings/vacation', main);
   bindShell('/settings/vacation');
+  const readUntil = bindVacationPicker();
   document.getElementById('resume-all')?.addEventListener('click', async () => {
     try {
       state.user = await API.post('/api/me/notifications/resume');
@@ -1018,10 +1312,10 @@ async function renderVacationSettings() {
     }
   });
   document.getElementById('pause-all')?.addEventListener('click', async () => {
-    const raw = document.getElementById('pause-until').value;
     const body = {};
-    if (raw) body.until = new Date(raw).toISOString();
     try {
+      const until = readUntil();
+      if (until) body.until = until;
       state.user = await API.post('/api/me/notifications/pause', body);
       showToast('Notifications paused');
       renderVacationSettings();
@@ -1036,18 +1330,22 @@ async function renderPrivacySettings() {
   const main = `
     <h1 class="page-title">Privacy</h1>
     <p class="page-sub">One privacy password unlocks every hidden reminder.</p>
-    <div class="card" style="margin-bottom:16px">
-      <p style="margin:0 0 12px">Status: <strong>${enabled ? 'Privacy password set' : 'Not set'}</strong></p>
+    <div class="card privacy-settings-card">
+      <div class="privacy-settings-head"><span class="setting-icon green" aria-hidden="true">${actionIconSVG('lock')}</span>
+        <div><strong>Privacy password</strong><span>${enabled ? 'Password set' : 'Not set'}</span></div>
+      </div>
       ${enabled ? `
         <div class="field"><label for="privacy-current">Current privacy password</label><input id="privacy-current" type="password" autocomplete="off"></div>
         <div class="field"><label for="privacy-new">New privacy password</label><input id="privacy-new" type="password" autocomplete="new-password" placeholder="Min 8 characters"></div>
-        <p class="privacy-hint" style="margin:0 0 12px">Removing the password needs all reminders unhidden first. There is no recovery — a forgotten password means deleting and recreating hidden reminders.</p>
-        <button class="btn btn-primary" id="privacy-save">Change privacy password</button>
-        <button class="btn btn-danger" id="privacy-remove">Remove</button>
+        <p class="privacy-hint">Unhide all reminders before removing the password. A forgotten password cannot be recovered.</p>
+        <div class="settings-actions">
+          <button class="btn btn-primary" id="privacy-save">Change privacy password</button>
+          <button class="btn btn-danger" id="privacy-remove">Remove</button>
+        </div>
       ` : `
         <div class="field"><label for="privacy-new">Privacy password</label><input id="privacy-new" type="password" autocomplete="new-password" placeholder="Min 8 characters"></div>
-        <p class="privacy-hint" style="margin:0 0 12px">Needed to unhide hidden reminders. There is no recovery — a forgotten password means deleting and recreating hidden reminders.</p>
-        <button class="btn btn-primary" id="privacy-save">Set privacy password</button>
+        <p class="privacy-hint">Needed to unhide reminders. A forgotten password cannot be recovered.</p>
+        <div class="settings-actions"><button class="btn btn-primary" id="privacy-save">Set privacy password</button></div>
       `}
     </div>
   `;

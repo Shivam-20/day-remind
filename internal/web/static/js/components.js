@@ -428,13 +428,12 @@ function parseYMD(ymd) {
   return new Date(y, m - 1, day);
 }
 
-function dueCalendarHTML(selectedYMD, monthDate) {
+function dueCalendarHTML(selectedYMD, monthDate, today = localDateParts(new Date()).date) {
   const y = monthDate.getFullYear();
   const m = monthDate.getMonth();
   const first = new Date(y, m, 1);
   const startPad = first.getDay();
   const daysInMonth = new Date(y, m + 1, 0).getDate();
-  const today = localDateParts(new Date()).date;
   const monthLabel = first.toLocaleString(undefined, { month: 'long', year: 'numeric' });
   const weekdays = ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((d) => `<span>${d}</span>`).join('');
   let cells = '';
@@ -444,7 +443,7 @@ function dueCalendarHTML(selectedYMD, monthDate) {
     const cls = ['due-cal-cell'];
     if (ymd === selectedYMD) cls.push('due-cal-selected');
     if (ymd === today) cls.push('due-cal-today');
-    const aria = ymd === selectedYMD ? ' aria-current="date"' : '';
+    const aria = ` aria-pressed="${ymd === selectedYMD}"${ymd === today ? ' aria-current="date"' : ''}`;
     cells += `<button type="button" class="${cls.join(' ')}" data-due-pick="${ymd}"${aria}>${d}</button>`;
   }
   return `
