@@ -54,6 +54,14 @@ func ensureIndexes(ctx context.Context, db *mongo.Database) error {
 					Options: options.Index(),
 				},
 				{
+					Keys:    bson.D{{Key: "status", Value: 1}, {Key: "created_at", Value: -1}},
+					Options: options.Index(),
+				},
+				{
+					Keys:    bson.D{{Key: "channel", Value: 1}, {Key: "created_at", Value: -1}},
+					Options: options.Index(),
+				},
+				{
 					// The log is diagnostic, not a system of record; drop
 					// entries after 30 days so it cannot grow without bound.
 					Keys:    bson.D{{Key: "created_at", Value: 1}},

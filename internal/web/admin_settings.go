@@ -233,7 +233,61 @@ func (s *Server) handleAdminResetTemplates(w http.ResponseWriter, r *http.Reques
 // handleAdminDeliveryLog exposes recent attempts so an admin can see failures
 // without shell access to the database.
 func (s *Server) handleAdminDeliveryLog(w http.ResponseWriter, r *http.Request) {
-	entries, err := s.db.RecentDeliveries(r.Context(), 50)
+	q := r.URL.Query()
+	f := storage.DeliveryFilter{Page: 1, Limit: 50, Sort: "created_at", Descending: true,
+		Status: q.Get("status"), Channel: q.Get("channel"), Kind: q.Get("kind"), Search: strings.TrimSpace(q.Get("q"))}
+	for key, dest := range map[string]*int64{"page": &f.Page, "limit": &f.Limit} {
+		if raw := q.Get(key); raw != "" {
+			n, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || n < 1 || (key == "limit" && n > 100) || (key == "page" && n > 1000000) {
+				writeError(w, http.StatusBadRequest, "invalid "+key)
+				return
+			}
+			*dest = n
+		}
+	}
+	allowed := func(value string, values ...string) bool {
+		for _, v := range values {
+			if value == v {
+				return true
+			}
+		}
+		return false
+	}
+	if !allowed(f.Status, "", "sent", "failed") || !allowed(f.Channel, "", "email", "telegram") ||
+		!allowed(f.Kind, "", "due", "advance", "test") || len(f.Search) > 200 {
+		writeError(w, http.StatusBadRequest, "invalid delivery filter")
+		return
+	}
+	if sort := q.Get("sort"); sort != "" {
+		if !allowed(sort, "created_at", "channel", "kind", "status") {
+			writeError(w, http.StatusBadRequest, "invalid sort")
+			return
+		}
+		f.Sort = sort
+	}
+	if order := q.Get("order"); order != "" {
+		if !allowed(order, "asc", "desc") {
+			writeError(w, http.StatusBadRequest, "invalid order")
+			return
+		}
+		f.Descending = order == "desc"
+	}
+	for key, dest := range map[string]**time.Time{"from": &f.From, "to": &f.To} {
+		if raw := q.Get(key); raw != "" {
+			t, err := time.Parse(time.RFC3339, raw)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, key+" must be RFC3339")
+				return
+			}
+			*dest = &t
+		}
+	}
+	if f.From != nil && f.To != nil && !f.To.After(*f.From) {
+		writeError(w, http.StatusBadRequest, "to must be after from")
+		return
+	}
+	entries, total, page, err := s.db.ListDeliveries(r.Context(), f)
 	if err != nil {
 		writeStorageError(w, err, "could not load the delivery log")
 		return
@@ -251,7 +305,7 @@ func (s *Server) handleAdminDeliveryLog(w http.ResponseWriter, r *http.Request) 
 		}
 		out = append(out, row)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"deliveries": out})
+	writeJSON(w, http.StatusOK, map[string]any{"deliveries": out, "total": total, "page": page, "limit": f.Limit})
 }
 
 func smtpSenderFor(cfg storage.SMTPSettings, password string) *notify.SMTPSender {

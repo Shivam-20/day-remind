@@ -2,10 +2,12 @@ package storage
 
 import (
 	"context"
+	"regexp"
 	"time"
 
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
@@ -20,6 +22,85 @@ type Delivery struct {
 	Status     string
 	Detail     string
 	CreatedAt  time.Time
+}
+
+// DeliveryFilter controls the admin log query. Sort must be an allowed field.
+type DeliveryFilter struct {
+	Status, Channel, Kind, Search, Sort string
+	From, To                            *time.Time
+	Descending                          bool
+	Page, Limit                         int64
+}
+
+// ListDeliveries returns a page and the number of matching attempts.
+func (db *DB) ListDeliveries(ctx context.Context, f DeliveryFilter) ([]Delivery, int64, int64, error) {
+	filter := bson.M{}
+	if f.Status != "" {
+		filter["status"] = f.Status
+	}
+	if f.Channel != "" {
+		filter["channel"] = f.Channel
+	}
+	if f.Kind != "" {
+		filter["kind"] = f.Kind
+	}
+	if f.From != nil || f.To != nil {
+		bounds := bson.M{}
+		if f.From != nil {
+			bounds["$gte"] = *f.From
+		}
+		if f.To != nil {
+			bounds["$lt"] = *f.To
+		}
+		filter["created_at"] = bounds
+	}
+	if f.Search != "" {
+		re := primitive.Regex{Pattern: regexp.QuoteMeta(f.Search), Options: "i"}
+		filter["$or"] = bson.A{bson.M{"detail": re}, bson.M{"channel": re}, bson.M{"kind": re}, bson.M{"status": re}}
+	}
+	total, err := db.collection("deliveries").CountDocuments(ctx, filter)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	if f.Limit <= 0 || f.Limit > 100 {
+		f.Limit = 25
+	}
+	pages := (total + f.Limit - 1) / f.Limit
+	if pages < 1 {
+		pages = 1
+	}
+	if f.Page < 1 {
+		f.Page = 1
+	}
+	if f.Page > pages {
+		f.Page = pages
+	}
+	sortField := "created_at"
+	switch f.Sort {
+	case "channel", "kind", "status":
+		sortField = f.Sort
+	}
+	direction := 1
+	if f.Descending {
+		direction = -1
+	}
+	cur, err := db.collection("deliveries").Find(ctx, filter, options.Find().
+		SetSort(bson.D{{Key: sortField, Value: direction}, {Key: "_id", Value: direction}}).
+		SetSkip((f.Page-1)*f.Limit).SetLimit(f.Limit))
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	defer cur.Close(ctx)
+	var docs []deliveryDoc
+	if err := cur.All(ctx, &docs); err != nil {
+		return nil, 0, 0, err
+	}
+	out := make([]Delivery, 0, len(docs))
+	for _, doc := range docs {
+		out = append(out, Delivery{ID: doc.ID, UserID: doc.UserID, ReminderID: doc.ReminderID,
+			Channel: doc.Channel, Kind: doc.Kind, Status: doc.Status, Detail: doc.Detail, CreatedAt: doc.CreatedAt})
+	}
+	return out, total, f.Page, nil
 }
 
 const (

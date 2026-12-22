@@ -2086,6 +2086,10 @@ window.openInstaModal = openInstaModal;
 // ---------------------------------------------------------------- admin panel
 
 const adminState = { tab: 'users', users: [], stats: null, settings: null, query: '', sort: 'created' };
+const adminLogState = { q: '', status: '', channel: '', kind: '', from: '', to: '',
+  sort: 'created_at', order: 'desc', limit: 25, page: 1 };
+let adminLogRequest = 0;
+let adminLogSearchTimer;
 
 async function loadAdmin() {
   const [stats, users] = await Promise.all([
@@ -2693,14 +2697,36 @@ async function renderAdminDelivery() {
       <span class="admin-count">${cfg.updated_at ? 'Last changed ' + new Date(cfg.updated_at).toLocaleString() : 'Never configured'}</span>
     </div>
     <div id="a-result"></div>
-    <div class="card channel-card" style="margin-top:20px">
-      <h3>Recent delivery attempts</h3>
-      <div id="a-log"><p class="channel-sub">Loading…</p></div>
-    </div>
+    <section class="card channel-card delivery-log" aria-labelledby="delivery-log-title">
+      <div class="delivery-log-head"><div><h3 id="delivery-log-title">Delivery attempts</h3>
+        <p class="channel-sub">Search and review delivery activity from the last 30 days.</p></div>
+        <button type="button" class="btn btn-sm" id="a-log-refresh">Refresh</button>
+      </div>
+      <div class="delivery-log-filters">
+        <div class="field log-search"><label for="a-log-search">Search</label>
+          <input id="a-log-search" type="search" placeholder="Search details or channel" value="${escapeHTML(adminLogState.q)}"></div>
+        ${[
+          ['status', 'Status', [['', 'All statuses'], ['sent', 'Sent'], ['failed', 'Failed']]],
+          ['channel', 'Channel', [['', 'All channels'], ['email', 'Email'], ['telegram', 'Telegram']]],
+          ['kind', 'Kind', [['', 'All kinds'], ['due', 'Due'], ['advance', 'Advance'], ['test', 'Test']]],
+          ['sort', 'Sort by', [['created_at', 'Date'], ['channel', 'Channel'], ['kind', 'Kind'], ['status', 'Status']]],
+          ['order', 'Order', [['desc', 'Descending'], ['asc', 'Ascending']]],
+          ['limit', 'Per page', [['25', '25'], ['50', '50'], ['100', '100'], ['10', '10']]],
+        ].map(([key, label, options]) => `<div class="field"><label for="a-log-${key}">${label}</label>
+          <select id="a-log-${key}" data-log-filter="${key}">${options.map(([value, text]) =>
+            `<option value="${value}" ${String(adminLogState[key]) === value ? 'selected' : ''}>${text}</option>`).join('')}</select></div>`).join('')}
+        <div class="field"><label for="a-log-from">From</label><input type="date" id="a-log-from" data-log-filter="from" value="${escapeHTML(adminLogState.from)}"></div>
+        <div class="field"><label for="a-log-to">Through</label><input type="date" id="a-log-to" data-log-filter="to" value="${escapeHTML(adminLogState.to)}"></div>
+        <button type="button" class="btn btn-sm" id="a-log-clear">Clear filters</button>
+      </div>
+      <div id="a-log" aria-live="polite"><p class="channel-sub">Loading…</p></div>
+      <div class="delivery-log-pagination" id="a-log-pagination"></div>
+    </section>
   `;
 
   adminShell(body, 'Delivery configuration');
   bindAdminDelivery();
+  bindAdminDeliveryLog();
   loadAdminDeliveryLog();
 }
 
@@ -2753,32 +2779,108 @@ function bindAdminDelivery() {
   });
 }
 
+function bindAdminDeliveryLog() {
+  const search = document.getElementById('a-log-search');
+  search?.addEventListener('input', () => {
+    adminLogState.q = search.value.trim();
+    adminLogState.page = 1;
+    adminLogRequest++;
+    clearTimeout(adminLogSearchTimer);
+    adminLogSearchTimer = setTimeout(loadAdminDeliveryLog, 300);
+  });
+  document.querySelectorAll('[data-log-filter]').forEach((input) => {
+    input.addEventListener('change', () => {
+      const key = input.dataset.logFilter;
+      adminLogState[key] = key === 'limit' ? Number(input.value) : input.value;
+      adminLogState.page = 1;
+      clearTimeout(adminLogSearchTimer);
+      loadAdminDeliveryLog();
+    });
+  });
+  document.getElementById('a-log-clear')?.addEventListener('click', () => {
+    Object.assign(adminLogState, { q: '', status: '', channel: '', kind: '', from: '', to: '', page: 1 });
+    search.value = '';
+    document.querySelectorAll('[data-log-filter]').forEach((input) => { input.value = String(adminLogState[input.dataset.logFilter]); });
+    clearTimeout(adminLogSearchTimer);
+    loadAdminDeliveryLog();
+  });
+  document.getElementById('a-log-refresh')?.addEventListener('click', () => {
+    clearTimeout(adminLogSearchTimer);
+    loadAdminDeliveryLog();
+  });
+  document.getElementById('a-log-pagination')?.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-log-page]');
+    if (!button || button.disabled) return;
+    adminLogState.page = Number(button.dataset.logPage);
+    loadAdminDeliveryLog();
+  });
+}
+
+function deliveryLogDateBound(value, endOfDay = false) {
+  if (!value) return '';
+  const date = parseYMD(value);
+  if (endOfDay) date.setDate(date.getDate() + 1);
+  const zone = safeTimeZone(state.user?.timezone) || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return vacationUntilISO(localDateParts(date).date, '00:00', zone);
+}
+
 async function loadAdminDeliveryLog() {
   const box = document.getElementById('a-log');
-  if (!box) return;
+  const pagination = document.getElementById('a-log-pagination');
+  if (!box || !pagination) return;
+  const request = ++adminLogRequest;
+  const params = new URLSearchParams();
+  for (const key of ['q', 'status', 'channel', 'kind', 'sort', 'order', 'limit', 'page']) {
+    if (adminLogState[key] !== '') params.set(key, String(adminLogState[key]));
+  }
+  const from = deliveryLogDateBound(adminLogState.from);
+  const to = deliveryLogDateBound(adminLogState.to, true);
+  if (from && to && from >= to) {
+    box.innerHTML = '<p class="test-result bad">The end date must be on or after the start date.</p>';
+    pagination.innerHTML = '';
+    return;
+  }
+  if (from) params.set('from', from);
+  if (to) params.set('to', to);
+  box.setAttribute('aria-busy', 'true');
   try {
-    const res = await API.get('/api/admin/deliveries');
+    const res = await API.get('/api/admin/deliveries?' + params);
+    if (request !== adminLogRequest || !box.isConnected) return;
     const rows = res.deliveries || [];
+    adminLogState.page = res.page || 1;
+    const pages = Math.max(1, Math.ceil(res.total / res.limit));
     if (!rows.length) {
-      box.innerHTML = `<p class="channel-sub">Nothing delivered yet.</p>`;
-      return;
-    }
-    box.innerHTML = `
-      <div class="admin-table-wrap">
-        <table class="admin-table">
+      box.innerHTML = '<div class="delivery-log-empty">No delivery attempts match these filters.</div>';
+    } else {
+      box.innerHTML = `
+      <div class="admin-table-wrap delivery-log-table-wrap">
+        <table class="admin-table delivery-log-table">
           <thead><tr><th>When</th><th>Channel</th><th>Kind</th><th>Status</th><th>Detail</th></tr></thead>
           <tbody>${rows.map((d) => `
             <tr>
-              <td class="admin-when">${new Date(d.created_at).toLocaleString()}</td>
-              <td>${escapeHTML(d.channel)}</td>
-              <td>${escapeHTML(d.kind)}</td>
-              <td class="${d.status === 'sent' ? '' : 'admin-num is-danger'}">${escapeHTML(d.status)}</td>
-              <td class="admin-detail">${escapeHTML(d.detail || '')}</td>
+              <td class="admin-when" data-label="When">${escapeHTML(new Date(d.created_at).toLocaleString(undefined,
+                { timeZone: safeTimeZone(state.user?.timezone) || undefined }))}</td>
+              <td data-label="Channel">${escapeHTML(d.channel)}</td>
+              <td data-label="Kind">${escapeHTML(d.kind)}</td>
+              <td data-label="Status"><span class="badge ${d.status === 'sent' ? 'badge-ok' : 'badge-failed'}">${escapeHTML(d.status)}</span></td>
+              <td class="admin-detail" data-label="Detail">${escapeHTML(d.detail || '—')}</td>
             </tr>`).join('')}</tbody>
         </table>
       </div>`;
+    }
+    const start = res.total ? (adminLogState.page - 1) * res.limit + 1 : 0;
+    const end = Math.min(adminLogState.page * res.limit, res.total);
+    pagination.innerHTML = `
+      <span>Showing ${start}–${end} of ${res.total}</span>
+      <div><button type="button" class="btn btn-sm" data-log-page="${adminLogState.page - 1}" ${adminLogState.page <= 1 ? 'disabled' : ''}>Previous</button>
+        <span>Page ${adminLogState.page} of ${pages}</span>
+        <button type="button" class="btn btn-sm" data-log-page="${adminLogState.page + 1}" ${adminLogState.page >= pages ? 'disabled' : ''}>Next</button></div>`;
   } catch (err) {
+    if (request !== adminLogRequest || !box.isConnected) return;
     box.innerHTML = `<p class="test-result bad">${escapeHTML(err.message)}</p>`;
+    pagination.innerHTML = '';
+  } finally {
+    if (request === adminLogRequest) box.removeAttribute('aria-busy');
   }
 }
 

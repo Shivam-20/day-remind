@@ -1252,6 +1252,48 @@ a.setting-row:focus-visible, button.setting-row:focus-visible { outline: 2px sol
   font-size: 0.8rem;
   word-break: break-word;
 }
+.delivery-log {
+  margin-top: 20px; container: delivery-log-layout / inline-size;
+}
+.delivery-log-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.delivery-log-head .channel-sub { margin: 3px 0 0; }
+.delivery-log-filters {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 10px;
+  padding: 14px; margin: 14px 0; border: 1px solid var(--border);
+  border-radius: 12px; background: var(--surface-2); align-items: end;
+}
+.delivery-log-filters .field { margin: 0; min-width: 0; }
+.delivery-log-filters .log-search { grid-column: span 2; }
+.delivery-log-filters .field label { font-size: 12px; font-weight: 600; margin-bottom: 4px; }
+.delivery-log-filters .field input, .delivery-log-filters .field select {
+  min-width: 0; min-height: 36px; padding: 7px 9px; background: var(--surface); font-size: 13px;
+}
+.delivery-log-filters > .btn { justify-self: start; }
+.delivery-log .delivery-log-table { min-width: 0; }
+.delivery-log-table td, .delivery-log-table th { padding: 10px; }
+.delivery-log-table .admin-detail { white-space: normal; overflow-wrap: anywhere; }
+.delivery-log-table .badge-failed { background: var(--danger-soft); color: var(--danger); }
+.delivery-log-pagination {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 10px; margin-top: 12px; font-size: 13px; color: var(--text-2);
+}
+.delivery-log-pagination > div { display: flex; align-items: center; gap: 8px; }
+.delivery-log-empty { padding: 20px; border: 1px dashed var(--border); border-radius: 10px; color: var(--text-2); text-align: center; }
+@container delivery-log-layout (max-width: 680px) {
+  .delivery-log-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 10px; }
+  .delivery-log .delivery-log-table-wrap { overflow: visible; border: 0; background: transparent; }
+  .delivery-log-table, .delivery-log-table tbody { display: block; width: 100%; min-width: 0; }
+  .delivery-log-table thead { display: none; }
+  .delivery-log-table tbody { display: grid; gap: 8px; }
+  .delivery-log-table tbody tr {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;
+    padding: 11px; border: 1px solid var(--border); border-radius: 11px; background: var(--surface);
+  }
+  .delivery-log-table tbody td { display: block; padding: 0; border: 0; white-space: normal; }
+  .delivery-log-table td::before { content: attr(data-label); display: block; color: var(--text-2); font-size: 11px; font-weight: 600; }
+  .delivery-log-table td.admin-when, .delivery-log-table td.admin-detail { grid-column: 1 / -1; }
+  .delivery-log-table td.admin-detail { max-width: none; border-top: 1px solid var(--border); padding-top: 6px; }
+}
 @media (max-width: 720px) {
   .admin-count { margin-left: 0; }
   .admin-table { min-width: 640px; }
