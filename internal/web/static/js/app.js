@@ -10,6 +10,7 @@ const state = {
   revealed: new Set(),
   revealedData: new Map(),
 };
+let overdueReviewSession = null;
 
 document.addEventListener('click', (event) => {
   const sort = document.getElementById('rem-sort');
@@ -29,6 +30,7 @@ function allRoutes() {
     '/today': renderToday,
     '/reminders': renderReminders,
     '/reminders/new': renderNewReminderPage,
+    '/review-overdue': renderOverdueReview,
     '/settings': renderSettings,
     '/settings/vacation': renderVacationSettings,
     '/settings/notifications': renderNotificationSettings,
@@ -144,7 +146,7 @@ function navCounts() {
   const now = new Date();
   const todayN = rs.filter((r) => {
     if (r.status === 'done' || r.status === 'cancelled') return false;
-    const d = new Date(r.due_at);
+    const d = new Date(effectiveDueTime(r));
     return d.toDateString() === now.toDateString() || d < now;
   }).length;
   const overdueN = rs.filter((r) => isOverdue(r)).length;
@@ -292,6 +294,7 @@ function bindShell(active) {
 }
 
 async function renderApp(route) {
+  if (route !== '/review-overdue') overdueReviewSession = null;
   if (route === '/admin' && !isAdmin()) {
     location.hash = '#/today';
     return renderToday();
@@ -573,20 +576,20 @@ async function renderToday() {
   const now = new Date();
   const overdue = state.reminders.filter((r) => isOverdue(r));
   const today = state.reminders.filter((r) => {
-    const d = new Date(r.due_at);
+    const d = new Date(effectiveDueTime(r));
     return d.toDateString() === now.toDateString()
       && r.status !== 'done' && r.status !== 'cancelled'
       && !isOverdue(r);
   });
   const upcoming = state.reminders.filter((r) => {
-    const d = new Date(r.due_at);
+    const d = new Date(effectiveDueTime(r));
     return d > now
       && (r.status === 'scheduled' || r.status === 'paused')
       && d.toDateString() !== now.toDateString();
   });
   const paused = state.reminders.filter((r) => r.status === 'paused').length;
   const upcomingAll = state.reminders.filter((r) => {
-    const d = new Date(r.due_at);
+    const d = new Date(effectiveDueTime(r));
     return d > now && r.status === 'scheduled';
   });
   const upcomingCount = upcomingAll.length;
@@ -598,8 +601,8 @@ async function renderToday() {
     if (r.status !== 'done' || !r.completed_at) return false;
     return (now - new Date(r.completed_at)) / 86400000 <= 7;
   }).length;
-  const oldestOverdue = overdue.reduce((a, r) => (new Date(r.due_at) < new Date(a.due_at) ? r : a), overdue[0]);
-  const nextUp = upcomingAll.slice().sort((a, b) => new Date(a.due_at) - new Date(b.due_at))[0];
+  const oldestOverdue = overdue.reduce((a, r) => (effectiveDueTime(r) < effectiveDueTime(a) ? r : a), overdue[0]);
+  const nextUp = upcomingAll.slice().sort((a, b) => effectiveDueTime(a) - effectiveDueTime(b))[0];
   const sortByPinned = (a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
   today.sort(sortByPinned);
   overdue.sort(sortByPinned);
@@ -623,7 +626,8 @@ async function renderToday() {
       doneWeek,
     })}
     ${overdue.length ? `
-      <div class="sec-head overdue"><h2>Overdue</h2><span class="sec-count">${overdue.length}</span></div>
+      <div class="sec-head overdue"><h2>Overdue</h2><span class="sec-count">${overdue.length}</span>
+        <a class="sec-link" href="#/review-overdue">Review overdue →</a></div>
       <div class="reminder-list">${overdue.map((r) => reminderRowHTML(r)).join('')}</div>` : ''}
     ${today.length ? `
       <div class="sec-head"><h2>Today</h2><span class="sec-count">${today.length}</span></div>
@@ -635,6 +639,186 @@ async function renderToday() {
   bindStatTiles();
   bindReminderActions(document.getElementById('app'), () => renderToday());
   bindUpcomingShowMore();
+}
+
+// Review scheduled reminders using their effective delivery time, including snoozes.
+function reviewDueTime(item) {
+  return effectiveDueTime(item);
+}
+
+function reviewQuickDate(days, zone) {
+  const day = parseYMD(vacationZoneParts(new Date(), zone).date);
+  day.setDate(day.getDate() + days);
+  return vacationUntilISO(localDateParts(day).date, '09:00', zone);
+}
+
+function reviewItemTitle(item) {
+  if (item.hidden) return state.revealedData.get(item.id)?.title || 'Hidden reminder';
+  return item.title;
+}
+
+function reviewItemLocked(item) {
+  return item.hidden && !state.revealedData.has(item.id);
+}
+
+async function renderOverdueReview() {
+  if (!overdueReviewSession) {
+    try {
+      const data = await API.get('/api/reminders');
+      const items = (data.reminders || [])
+        .filter((item) => item.status === 'scheduled' && reviewDueTime(item) < Date.now())
+        .sort((a, b) => reviewDueTime(a) - reviewDueTime(b));
+      overdueReviewSession = { items, queue: items.map((item) => item.id), reviewed: new Set(), selected: new Set(), busy: false };
+    } catch (err) {
+      document.getElementById('app').innerHTML = shellHTML('/today',
+        `<h1 class="page-title">Overdue review</h1>${emptyState('Could not load reminders', escapeHTML(err.message), '<button class="btn" id="review-retry">Retry</button>', 'warn')}`);
+      bindShell('/today');
+      document.getElementById('review-retry').onclick = renderOverdueReview;
+      return;
+    }
+  }
+  const session = overdueReviewSession;
+  const byId = new Map(session.items.map((item) => [item.id, item]));
+  const current = byId.get(session.queue[0]);
+  const zone = safeTimeZone(state.user?.timezone) || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const remaining = session.queue.map((id) => byId.get(id)).filter(Boolean);
+  const main = `
+    <div class="overdue-review-page">
+      <a class="crumb-back" href="#/today">${actionIconSVG('arrow-left')}Back to Today</a>
+      <h1 class="page-title">Overdue review</h1>
+      <p class="page-sub">Work through overdue reminders at your own pace.</p>
+      <section class="card review-progress" aria-label="Review progress">
+        <div><strong>${session.reviewed.size} of ${session.items.length} reviewed</strong>
+          <span>${remaining.length} remaining</span></div>
+        <progress max="${Math.max(1, session.items.length)}" value="${session.reviewed.size}"></progress>
+      </section>
+      ${current ? `
+        <section class="card review-current">
+          <div class="review-kicker">Current reminder</div>
+          <h2>${escapeHTML(reviewItemTitle(current))}</h2>
+          <p class="review-meta">${escapeHTML(formatDue(new Date(reviewDueTime(current)).toISOString(), zone))}
+            · ${escapeHTML(overdueAge({ due_at: new Date(reviewDueTime(current)).toISOString() }))}</p>
+          ${!reviewItemLocked(current) && (state.revealedData.get(current.id) || current).description
+            ? `<p class="review-notes">${escapeHTML((state.revealedData.get(current.id) || current).description)}</p>` : ''}
+          <div class="review-actions">
+            ${reviewItemLocked(current)
+              ? `<button class="btn btn-primary" data-review-unlock="${escapeHTML(current.id)}">Unlock reminder</button>`
+              : `<button class="btn btn-primary" data-review-action="done">Mark done</button>
+                <button class="btn" data-review-action="tomorrow">Tomorrow</button>
+                <button class="btn" data-review-action="week">Next week</button>
+                <button class="btn" data-review-action="date">Choose date</button>`}
+            <button class="btn btn-ghost" data-review-action="skip">Skip for now</button>
+          </div>
+          <p class="review-hint">Tomorrow and next week move the due time to 09:00 in ${escapeHTML(zone)}.</p>
+        </section>
+        <details class="card review-bulk">
+          <summary>Reschedule multiple reminders</summary>
+          <p class="review-hint">Select reminders to move to the same date and time.</p>
+          <label class="review-select-all"><input type="checkbox" id="review-select-all"> Select all available</label>
+          <div class="review-check-list">
+            ${remaining.map((item) => `<label><input type="checkbox" data-review-select="${escapeHTML(item.id)}"
+              ${reviewItemLocked(item) ? 'disabled' : ''} ${session.selected.has(item.id) ? 'checked' : ''}>
+              <span>${escapeHTML(reviewItemTitle(item))}</span></label>`).join('')}
+          </div>
+          <button class="btn btn-primary" id="review-bulk-date" disabled>Choose date for selected</button>
+        </details>
+      ` : `<section class="card review-complete"><h2>All clear</h2><p>No reminders left in this review.</p><a class="btn btn-primary" href="#/today">Back to Today</a></section>`}
+    </div>`;
+  document.getElementById('app').innerHTML = shellHTML('/today', main, 'Overdue review');
+  bindShell('/today');
+  const root = document.querySelector('.overdue-review-page');
+  if (!current) return;
+  const updateSelection = () => {
+    const boxes = [...root.querySelectorAll('[data-review-select]:not(:disabled)')];
+    const all = root.querySelector('#review-select-all');
+    all.checked = boxes.length > 0 && boxes.every((box) => box.checked);
+    all.indeterminate = boxes.some((box) => box.checked) && !all.checked;
+    all.disabled = boxes.length === 0;
+    const button = root.querySelector('#review-bulk-date');
+    button.disabled = session.selected.size === 0;
+    button.textContent = session.selected.size ? `Choose date for ${session.selected.size} selected` : 'Choose date for selected';
+  };
+  const apply = async (ids, due, done = false) => {
+    if (session.busy || !ids.length) return false;
+    session.busy = true;
+    root.querySelectorAll('button, input').forEach((el) => { el.disabled = true; });
+    let successes = 0;
+    let failure = '';
+    for (const id of ids) {
+      try {
+        if (done) await API.post(`/api/reminders/${id}/done`);
+        else await API.patch(`/api/reminders/${id}`, { due_at: due });
+        session.reviewed.add(id);
+        session.selected.delete(id);
+        session.queue = session.queue.filter((queued) => queued !== id);
+        state.revealed.delete(id);
+        state.revealedData.delete(id);
+        successes++;
+      } catch (err) { failure = err.message; }
+    }
+    session.busy = false;
+    if (failure) showToast(`${successes} of ${ids.length} updated. ${failure}`, 'error');
+    else showToast(done ? 'Reminder marked done' : `${successes} reminder${successes === 1 ? '' : 's'} rescheduled`);
+    if (overdueReviewSession === session && location.hash === '#/review-overdue') await renderOverdueReview();
+    return successes > 0;
+  };
+  const chooseDate = (ids) => {
+    const tomorrow = reviewQuickDate(1, zone);
+    const parts = vacationZoneParts(new Date(tomorrow), zone);
+    const drawer = openDrawer('Reschedule reminders', `
+      <div class="field"><label for="review-date">New due date and time</label>
+        <input id="review-date" type="datetime-local" value="${parts.date}T${parts.time}" required></div>
+      <p class="review-hint">Times use ${escapeHTML(zone)}. This moves ${ids.length} reminder${ids.length === 1 ? '' : 's'}.</p>
+    `, '<button class="btn" data-close-drawer>Cancel</button><button class="btn btn-primary" id="review-confirm">Reschedule</button>');
+    drawer.querySelector('#review-confirm').onclick = async (event) => {
+      const value = drawer.querySelector('#review-date').value;
+      const [day, time] = value.split('T');
+      const iso = day && time ? vacationUntilISO(day, time.slice(0, 5), zone) : '';
+      if (!iso || new Date(iso) <= new Date()) return showToast('Choose a valid future date and time', 'error');
+      event.currentTarget.disabled = true;
+      const updated = await apply(ids, iso);
+      if (updated) closeDrawer();
+      else if (drawer.isConnected) eventTargetEnable(drawer);
+    };
+  };
+  root.addEventListener('change', (event) => {
+    const box = event.target;
+    if (box.id === 'review-select-all') {
+      root.querySelectorAll('[data-review-select]:not(:disabled)').forEach((el) => {
+        el.checked = box.checked;
+        if (el.checked) session.selected.add(el.dataset.reviewSelect);
+        else session.selected.delete(el.dataset.reviewSelect);
+      });
+    } else if (box.matches('[data-review-select]')) {
+      if (box.checked) session.selected.add(box.dataset.reviewSelect);
+      else session.selected.delete(box.dataset.reviewSelect);
+    }
+    updateSelection();
+  });
+  root.addEventListener('click', async (event) => {
+    const unlock = event.target.closest('[data-review-unlock]');
+    if (unlock) return unlockReminder(unlock.dataset.reviewUnlock, renderOverdueReview);
+    if (event.target.closest('#review-bulk-date')) return chooseDate([...session.selected]);
+    const action = event.target.closest('[data-review-action]')?.dataset.reviewAction;
+    if (!action || session.busy) return;
+    if (action === 'skip') {
+      if (session.queue.length === 1) {
+        location.hash = '#/today';
+        return;
+      }
+      session.queue.push(session.queue.shift());
+      return renderOverdueReview();
+    }
+    if (action === 'date') return chooseDate([current.id]);
+    if (action === 'done') return apply([current.id], '', true);
+    return apply([current.id], reviewQuickDate(action === 'tomorrow' ? 1 : 7, zone));
+  });
+  updateSelection();
+}
+
+function eventTargetEnable(drawer) {
+  const button = drawer.querySelector('#review-confirm');
+  if (button) button.disabled = false;
 }
 
 function upcomingDayLabel(date, now) {
@@ -652,7 +836,7 @@ function upcomingGroupsHTML(upcoming, now) {
   const groups = [];
   const seen = new Map();
   for (const r of upcoming) {
-    const d = new Date(r.due_at);
+    const d = new Date(effectiveDueTime(r));
     const key = d.toDateString();
     if (!seen.has(key)) {
       seen.set(key, groups.length);
@@ -726,7 +910,7 @@ function groupReminders(items, now) {
   for (const r of items) {
     if (r.status === 'done') { doneItems.push(r); continue; }
     if (isOverdue(r)) { push('overdue', 'Overdue', 'overdue', r); continue; }
-    const d = new Date(r.due_at);
+    const d = new Date(effectiveDueTime(r));
     push(`d-${d.toDateString()}`, dateGroupLabel(d, now), '', r);
   }
   if (doneItems.length) push('done', 'Completed', '', ...doneItems);
@@ -742,10 +926,10 @@ async function renderReminders() {
   let items = state.reminders.slice();
   const filterNow = new Date();
   const summaryFilters = {
-    today: (r) => new Date(r.due_at).toDateString() === filterNow.toDateString()
+    today: (r) => new Date(effectiveDueTime(r)).toDateString() === filterNow.toDateString()
       && r.status !== 'done' && r.status !== 'cancelled' && !isOverdue(r),
     overdue: (r) => isOverdue(r),
-    upcoming: (r) => r.status === 'scheduled' && new Date(r.due_at) > filterNow,
+    upcoming: (r) => r.status === 'scheduled' && effectiveDueTime(r) > filterNow.getTime(),
     'done-week': (r) => r.status === 'done' && r.completed_at
       && filterNow - new Date(r.completed_at) <= 7 * 86400000,
   };
@@ -1651,6 +1835,76 @@ function openCreatePage(defaultDate) {
   if ((location.hash.replace('#', '') || '/today').startsWith('/reminders/new')) renderApp('/reminders/new');
 }
 
+function compactReminderFields(due, lists) {
+  const parts = localDateParts(due);
+  return `
+    <div class="field"><label for="r-title">What’s the reminder?</label>
+      <input id="r-title" placeholder="e.g. Renew insurance" required></div>
+    <div class="field"><label for="r-desc">Notes <span class="compact-optional">· optional</span></label>
+      <textarea id="r-desc" rows="2" placeholder="Add details…"></textarea></div>
+    <fieldset class="due-fields compact-schedule">
+      <legend>Schedule</legend>
+      <div class="compact-date-row">
+        <div><span class="compact-label" id="compact-date-label">Date</span>
+          <details class="compact-date-picker">
+            <summary aria-labelledby="compact-date-label compact-date-text">
+              <span id="compact-date-text"></span>${actionIconSVG('chevron-down')}
+            </summary>
+            <div class="compact-calendar">
+              ${dueCalendarHTML(parts.date, due)}
+              <input id="r-due-date" type="hidden" value="${parts.date}">
+            </div>
+          </details>
+        </div>
+        <div><label for="r-due-time">Time</label>
+          <input id="r-due-time" type="time" value="${parts.time}" required step="60"></div>
+      </div>
+      <div class="compact-quick" role="group" aria-label="Quick dates">
+        <button type="button" data-due-date="0">Today</button>
+        <button type="button" data-due-date="1">Tomorrow</button>
+        <button type="button" data-due-date="7">In a week</button>
+      </div>
+    </fieldset>
+    <div class="compact-options">
+      <div class="field"><label for="r-repeat">Repeat</label>
+        <select id="r-repeat">${REPEAT_OPTIONS.map(([v, label]) => `<option value="${v}">${label}</option>`).join('')}</select></div>
+      <div class="field"><label for="r-priority">Priority</label>
+        <select id="r-priority">${PRIORITIES.map((p) => `<option value="${p}" ${p === 'normal' ? 'selected' : ''}>${p[0].toUpperCase() + p.slice(1)}</option>`).join('')}</select></div>
+    </div>
+    <div class="field"><label for="r-list">List <span class="compact-optional">· optional</span></label>
+      <select id="r-list"><option value="">No list</option>${lists.map((l) => `<option value="${escapeHTML(l.id)}">${escapeHTML(l.name)}</option>`).join('')}</select></div>
+  `;
+}
+
+function bindCompactReminder(form) {
+  const picker = form.querySelector('.compact-date-picker');
+  const date = form.querySelector('#r-due-date');
+  const update = () => {
+    form.querySelector('#compact-date-text').textContent = parseYMD(date.value).toLocaleDateString(undefined,
+      { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+    form.querySelectorAll('[data-due-date]').forEach((button) => {
+      const day = new Date();
+      day.setDate(day.getDate() + Number(button.dataset.dueDate));
+      button.setAttribute('aria-pressed', String(localDateParts(day).date === date.value));
+    });
+  };
+  form.addEventListener('click', (event) => {
+    if (event.target.closest('[data-due-pick]')) {
+      picker.open = false;
+      picker.querySelector('summary').focus();
+    } else if (!picker.contains(event.target)) picker.open = false;
+    update();
+  });
+  form.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && picker.open) {
+      event.preventDefault();
+      picker.open = false;
+      picker.querySelector('summary').focus();
+    }
+  });
+  update();
+}
+
 async function renderNewReminderPage(route) {
   const q = new URLSearchParams((route.split('?')[1] || ''));
   const dateParam = q.get('date');
@@ -1663,22 +1917,23 @@ async function renderNewReminderPage(route) {
   sessionStorage.removeItem('drInstaTitle');
 
   const main = `
+    <div class="new-reminder-page">
     <a class="crumb-back" href="#/reminders">${actionIconSVG('arrow-left')}Back to reminders</a>
-    <div class="panel-card">
-      <h1 class="page-title" style="margin-bottom:2px">New reminder</h1>
-      <p class="page-sub">Everything about one reminder, in one place.</p>
+    <div class="panel-card compact-reminder-card">
+      <div class="compact-reminder-head"><span class="setting-icon warm" aria-hidden="true">${actionIconSVG('plus')}</span>
+        <div><h1 class="page-title">New reminder</h1><p class="page-sub">Set a time and add the details you need.</p></div>
+      </div>
       <form id="new-reminder-form">
-        ${reminderFormFields({ due: defaultDue })}
+        <div class="compact-reminder-body">${compactReminderFields(defaultDue, lists)}
         <input type="hidden" id="r-title-handoff" value="${escapeHTML(handoffTitle)}">
-        ${listPickerHTML(lists, '')}
         ${privacyFieldsHTML(state.user?.privacy_enabled)}
+        </div>
         <div class="pagefoot">
-          <button type="submit" class="btn btn-primary btn-with-icon" id="save-reminder-page">${actionIconSVG('check')}<span class="btn-label">Save reminder</span></button>
           <button type="button" class="btn" id="cancel-new-reminder">Cancel</button>
-          <span class="pagefoot-note">Repeats follow your timezone</span>
+          <button type="submit" class="btn btn-primary btn-with-icon" id="save-reminder-page">${actionIconSVG('check')}<span class="btn-label">Save reminder</span></button>
         </div>
       </form>
-    </div>`;
+    </div></div>`;
   document.getElementById('app').innerHTML = shellHTML('/reminders', main);
   bindShell('/reminders');
 
@@ -1691,6 +1946,7 @@ async function renderNewReminderPage(route) {
     titleInput.focus();
   }
   bindReminderForm(form);
+  bindCompactReminder(form);
   form.querySelector('#cancel-new-reminder').addEventListener('click', () => { location.hash = '#/reminders'; });
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1873,7 +2129,7 @@ function adminUserRow(u) {
 
   return `
     <tr>
-      <td>
+      <td class="admin-identity">
         <div class="admin-user">
           <strong>${escapeHTML(u.display_name || '—')}</strong>
           <span>${escapeHTML(u.email)}</span>
@@ -1885,13 +2141,13 @@ function adminUserRow(u) {
           ${u.notifications_paused ? '<span class="badge badge-paused">Paused</span>' : ''}
         </div>
       </td>
-      <td class="admin-num">${u.stats.total}</td>
-      <td class="admin-num">${u.stats.scheduled}</td>
-      <td class="admin-num${u.stats.overdue ? ' is-danger' : ''}">${u.stats.overdue}</td>
-      <td class="admin-num">${u.stats.done}</td>
-      <td class="admin-when">${u.next_due_at ? formatDue(u.next_due_at, u.timezone) : '—'}</td>
-      <td class="admin-when">${new Date(u.created_at).toLocaleDateString()}</td>
-      <td><div class="admin-actions">${actions.join('')}</div></td>
+      <td class="admin-num" data-label="All">${u.stats.total}</td>
+      <td class="admin-num" data-label="Open">${u.stats.scheduled}</td>
+      <td class="admin-num${u.stats.overdue ? ' is-danger' : ''}" data-label="Overdue">${u.stats.overdue}</td>
+      <td class="admin-num" data-label="Done">${u.stats.done}</td>
+      <td class="admin-when" data-label="Next due">${u.next_due_at ? formatDue(u.next_due_at, u.timezone) : '—'}</td>
+      <td class="admin-when" data-label="Joined">${new Date(u.created_at).toLocaleDateString()}</td>
+      <td class="admin-action-cell"><div class="admin-actions">${actions.join('')}</div></td>
     </tr>
   `;
 }
@@ -1903,8 +2159,8 @@ const ADMIN_TABS = [
 ];
 
 function adminTabsHTML() {
-  return `<div class="filter-row admin-tabs">${ADMIN_TABS.map(([id, label]) =>
-    `<button class="filter-chip ${adminState.tab === id ? 'active' : ''}" data-admin-tab="${id}">${label}</button>`
+  return `<div class="admin-tabs" role="group" aria-label="Admin sections">${ADMIN_TABS.map(([id, label]) =>
+    `<button class="${adminState.tab === id ? 'active' : ''}" aria-pressed="${adminState.tab === id}" data-admin-tab="${id}">${label}</button>`
   ).join('')}</div>`;
 }
 
@@ -1921,10 +2177,13 @@ function bindAdminTabs() {
 // error path.
 function adminShell(bodyHTML, sub) {
   document.getElementById('app').innerHTML = shellHTML('/admin', `
-    <h1 class="page-title">Admin</h1>
-    <p class="page-sub">${escapeHTML(sub)}</p>
+    <div class="admin-page">
+    <div class="admin-page-head"><span class="setting-icon warm" aria-hidden="true">${actionIconSVG('shield')}</span>
+      <div><h1 class="page-title">Admin</h1><p class="page-sub">${escapeHTML(sub)}</p></div>
+    </div>
     ${adminTabsHTML()}
     ${bodyHTML}
+    </div>
   `);
   bindShell('/admin');
   bindAdminTabs();
@@ -1951,13 +2210,16 @@ async function renderAdminUsers() {
   const s = adminState.stats;
   const rows = adminVisibleUsers();
   const main = `
-    <div class="stats-row">
-      <div class="stat-card"><strong>${s.users}</strong><span>Users</span></div>
-      <div class="stat-card"><strong>${s.admins}</strong><span>Admins</span></div>
-      <div class="stat-card"><strong>${s.reminders}</strong><span>Reminders</span></div>
-      <div class="stat-card"><strong>${s.reminders_open}</strong><span>Open</span></div>
-      <div class="stat-card"><strong>${s.reminders_overdue}</strong><span>Overdue</span></div>
-      <div class="stat-card"><strong>${s.active_sessions}</strong><span>Sessions</span></div>
+    <section class="admin-overview" aria-label="Instance overview">
+      ${[['Users', s.users], ['Admins', s.admins], ['Reminders', s.reminders],
+        ['Open', s.reminders_open], ['Overdue', s.reminders_overdue], ['Sessions', s.active_sessions]]
+        .map(([label, value]) => `<div class="admin-metric ${label === 'Overdue' && value ? 'is-alert' : ''}">
+          <span>${label}</span><strong>${value}</strong></div>`).join('')}
+    </section>
+    <section class="admin-users-section">
+    <div class="admin-section-head"><div><h2>Users</h2>
+      <p>Manage access and notification status.</p></div>
+      <span class="admin-count">${rows.length} of ${adminState.users.length}</span>
     </div>
 
     <div class="admin-toolbar">
@@ -1969,14 +2231,13 @@ async function renderAdminUsers() {
         <option value="reminders"${adminState.sort === 'reminders' ? ' selected' : ''}>Most reminders</option>
         <option value="overdue"${adminState.sort === 'overdue' ? ' selected' : ''}>Most overdue</option>
       </select>
-      <span class="admin-count">${rows.length} of ${adminState.users.length}</span>
     </div>
 
-    <p class="admin-privacy">Reminder titles and descriptions are never shown here — counts only.</p>
+    <p class="admin-privacy">${actionIconSVG('lock')} Reminder titles and descriptions are private. Only counts are shown.</p>
 
-    ${rows.length ? `
-    <div class="admin-table-wrap">
-      <table class="admin-table">
+    <div class="admin-user-results">
+    <div class="admin-table-wrap" ${rows.length ? '' : 'hidden'}>
+      <table class="admin-table admin-user-table">
         <thead>
           <tr>
             <th>User</th><th class="admin-num">All</th><th class="admin-num">Open</th>
@@ -1986,7 +2247,10 @@ async function renderAdminUsers() {
         </thead>
         <tbody>${rows.map(adminUserRow).join('')}</tbody>
       </table>
-    </div>` : emptyState('No matching users', 'Try a different search.', '', 'search')}
+    </div>
+    <div class="admin-no-results" ${rows.length ? 'hidden' : ''}>${emptyState('No matching users', 'Try a different search.', '', 'search')}</div>
+    </div>
+    </section>
   `;
 
   adminShell(main, 'Instance overview and user management');
@@ -2005,6 +2269,10 @@ function bindAdminActions() {
     renderAdminRowsOnly();
   });
 
+  bindAdminRowActions();
+}
+
+function bindAdminRowActions() {
   document.querySelectorAll('[data-admin]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.dataset.id;
@@ -2029,7 +2297,9 @@ function renderAdminRowsOnly() {
   if (count) count.textContent = `${rows.length} of ${adminState.users.length}`;
   if (body) {
     body.innerHTML = rows.map(adminUserRow).join('');
-    bindAdminActions();
+    document.querySelector('.admin-user-results .admin-table-wrap').hidden = rows.length === 0;
+    document.querySelector('.admin-no-results').hidden = rows.length !== 0;
+    bindAdminRowActions();
   } else {
     renderAdminUsers();
   }

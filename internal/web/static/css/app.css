@@ -1113,6 +1113,67 @@ a.setting-row:focus-visible, button.setting-row:focus-visible { outline: 2px sol
 .list-page-footer { margin-top: 18px; }
 
 /* ------------------------------------------------------------ admin panel */
+.admin-page { container: admin-layout / inline-size; width: 100%; }
+.admin-page-head { display: flex; align-items: center; gap: 12px; margin-bottom: 17px; }
+.admin-page-head .page-title { margin: 0 0 2px; }
+.admin-page-head .page-sub { margin: 0; }
+.admin-tabs {
+  display: flex; gap: 5px; border-bottom: 1px solid var(--border);
+  margin: 0 0 18px; padding-bottom: 0;
+}
+.admin-tabs button {
+  border: 0; border-bottom: 2px solid transparent; padding: 9px 14px;
+  background: transparent; color: var(--text-2); font: inherit;
+  font-size: 14px; font-weight: 600; cursor: pointer;
+}
+.admin-tabs button.active { color: var(--accent-2); border-bottom-color: var(--accent-2); }
+.admin-tabs button:focus-visible { outline: 2px solid var(--accent-2); outline-offset: -2px; }
+.admin-overview { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 9px; margin-bottom: 20px; }
+.admin-metric {
+  display: flex; flex-direction: column; gap: 3px; padding: 12px 14px;
+  border: 1px solid var(--border); border-radius: 12px; background: var(--surface);
+}
+.admin-metric span { font-size: 12px; font-weight: 600; color: var(--text-2); }
+.admin-metric strong { font-size: 1.55rem; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.admin-metric.is-alert { background: var(--danger-soft); border-color: var(--border); }
+.admin-metric.is-alert strong { color: var(--danger); }
+.admin-section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.admin-section-head h2 { margin: 0; font-size: 1.15rem; }
+.admin-section-head p { margin: 2px 0 0; color: var(--text-2); font-size: 13px; }
+.admin-section-head .admin-count { flex: none; border-radius: 999px; background: var(--surface-2); padding: 4px 9px; }
+.admin-users-section .admin-toolbar { margin: 13px 0 9px; }
+.admin-privacy { display: flex; align-items: center; gap: 6px; }
+.admin-privacy svg { width: 14px; height: 14px; flex: none; }
+.admin-user-table .admin-user span { word-break: normal; overflow-wrap: anywhere; }
+@container admin-layout (max-width: 900px) {
+  .admin-overview { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .admin-user-results .admin-table-wrap { border: 0; background: transparent; overflow: visible; }
+  .admin-user-results .admin-user-table, .admin-user-table tbody { display: block; min-width: 0; width: 100%; }
+  .admin-user-table thead { display: none; }
+  .admin-user-table tbody { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .admin-user-table tbody tr {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px;
+    padding: 14px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface);
+  }
+  .admin-user-table tbody td { display: block; border: 0; padding: 0; min-width: 0; text-align: left; }
+  .admin-user-table .admin-identity { grid-column: 1 / -1; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+  .admin-user-table td[data-label]::before {
+    content: attr(data-label); display: block; color: var(--text-2);
+    font-size: 11px; font-weight: 600; margin-bottom: 3px;
+  }
+  .admin-user-table td.admin-when { grid-column: span 2; white-space: normal; overflow-wrap: anywhere; }
+  .admin-user-table .admin-action-cell { grid-column: 1 / -1; padding-top: 8px; border-top: 1px solid var(--border); }
+  .admin-user-table .admin-actions { justify-content: flex-start; }
+  .admin-user-table .admin-actions .btn { padding: 6px 9px; }
+}
+@container admin-layout (max-width: 640px) {
+  .admin-user-table tbody { grid-template-columns: minmax(0, 1fr); }
+}
+@container admin-layout (max-width: 420px) {
+  .admin-metric { padding: 9px 10px; }
+  .admin-metric strong { font-size: 1.3rem; }
+  .admin-users-section .admin-toolbar select { flex: 1; }
+}
 .admin-toolbar {
   display: flex;
   gap: 10px;
@@ -1524,6 +1585,98 @@ a.setting-row:focus-visible, button.setting-row:focus-visible { outline: 2px sol
 }
 .pagefoot { display: flex; align-items: center; gap: 10px; margin-top: 20px; flex-wrap: wrap; }
 .pagefoot-note { color: var(--text-3); font-size: 0.78rem; margin-left: auto; }
+
+.overdue-review-page { width: min(660px, 100%); margin-inline: auto; }
+.review-progress, .review-current, .review-bulk, .review-complete { margin-bottom: 14px; }
+.review-progress > div { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+.review-progress span, .review-meta, .review-hint { color: var(--text-2); font-size: 13px; }
+.review-progress progress { width: 100%; height: 8px; margin-top: 8px; accent-color: var(--accent); }
+.review-current { border-color: var(--border-strong); }
+.review-kicker { font-size: 11px; font-weight: 700; color: var(--accent-2); text-transform: uppercase; letter-spacing: .06em; }
+.review-current h2, .review-complete h2 { margin: 5px 0; font-size: 1.2rem; overflow-wrap: anywhere; }
+.review-meta, .review-notes, .review-hint { margin: 6px 0 0; }
+.review-notes { white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
+.review-bulk summary { cursor: pointer; font-weight: 650; }
+.review-check-list { max-height: 250px; overflow-y: auto; margin: 10px 0; }
+.review-check-list label, .review-select-all {
+  display: flex; align-items: center; gap: 9px; padding: 7px 0; font-size: 14px;
+}
+.review-check-list label { border-bottom: 1px solid var(--border); }
+.review-check-list input, .review-select-all input { accent-color: var(--accent); flex: none; }
+.review-check-list span { overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  .review-actions .btn { flex: 1 1 42%; }
+}
+
+/* Compact reminder page */
+.new-reminder-page { width: min(660px, 100%); margin-inline: auto; }
+.compact-reminder-card { max-width: none; padding: 0; border-radius: 18px; border-color: var(--border-strong); box-shadow: var(--shadow); }
+.compact-reminder-head {
+  display: flex; align-items: center; gap: 12px; padding: 18px 22px;
+  border-bottom: 1px solid var(--border);
+}
+.compact-reminder-head .page-title { margin: 0 0 2px; font-size: 1.5rem; }
+.compact-reminder-head .page-sub { margin: 0; font-size: 13px; }
+.compact-reminder-body { padding: 18px 22px; }
+.compact-reminder-body .field label, .compact-label {
+  display: block; margin-bottom: 6px; color: var(--text-1); font-size: 13px; font-weight: 600;
+}
+.compact-optional { color: var(--text-2); font-weight: 400; }
+.compact-reminder-body .field input, .compact-reminder-body .field textarea,
+.compact-reminder-body .field select, .compact-date-row > div > input {
+  width: 100%; min-width: 0; border-radius: 10px; padding: 10px 11px;
+  border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text-1);
+}
+.compact-reminder-body .field textarea { min-height: 62px; resize: vertical; }
+.compact-schedule {
+  min-width: 0; border: 1px solid var(--border); border-radius: 13px;
+  background: var(--surface-2); padding: 12px; margin: 0 0 16px;
+}
+.compact-schedule legend {
+  float: left; width: 100%; padding: 0; margin: 0 0 9px;
+  font-size: 15px; font-weight: 650; color: var(--text-1);
+}
+.compact-date-row { clear: both; display: grid; grid-template-columns: 1.35fr 1fr; gap: 9px; }
+.compact-date-row > div { min-width: 0; }
+.compact-date-picker { position: relative; }
+.compact-date-picker summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  min-height: 42px; padding: 9px 10px; border: 1px solid var(--border-strong);
+  background: var(--surface); border-radius: 10px; cursor: pointer; list-style: none; font-size: 14px;
+}
+.compact-date-picker summary::-webkit-details-marker { display: none; }
+.compact-date-picker summary svg { width: 14px; height: 14px; flex: none; color: var(--text-2); }
+.compact-calendar {
+  position: absolute; top: calc(100% + 5px); left: 0; z-index: 15;
+  width: min(280px, calc(100vw - 64px)); padding: 8px;
+  background: var(--surface); border: 1px solid var(--border-strong);
+  border-radius: 12px; box-shadow: var(--shadow-lift);
+}
+.compact-calendar .due-cal { max-width: none; margin: 0; padding: 0; border: 0; background: transparent; }
+.compact-calendar .due-cal-cell { min-height: 29px; aspect-ratio: auto; height: 30px; }
+.compact-quick, .compact-options { display: flex; gap: 7px; }
+.compact-quick { flex-wrap: wrap; margin-top: 10px; }
+.compact-quick button {
+  border: 1px solid var(--border-strong); border-radius: 999px; padding: 5px 11px;
+  background: var(--surface); color: var(--text-2); font: inherit; font-size: 12px; cursor: pointer;
+}
+.compact-quick button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--text-1); }
+.compact-options { gap: 10px; }
+.compact-options .field { flex: 1; min-width: 0; }
+.compact-reminder-card .pagefoot {
+  justify-content: flex-end; margin: 0; padding: 13px 22px;
+  background: var(--surface-2); border-top: 1px solid var(--border);
+  border-radius: 0 0 18px 18px;
+}
+@media (max-width: 480px) {
+  .compact-reminder-head, .compact-reminder-body { padding: 14px; }
+  .compact-reminder-head .page-title { font-size: 1.3rem; }
+  .compact-reminder-card .pagefoot { padding: 12px 14px; }
+  .compact-reminder-card .pagefoot .btn-primary { flex: 1; justify-content: center; }
+  .compact-date-row { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 6px; }
+  .compact-date-picker summary { font-size: 12px; padding-inline: 7px; }
+}
 
 .sort-row { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; color: var(--text-3); }
 .sort-row svg { width: 14px; height: 14px; }

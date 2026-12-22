@@ -292,6 +292,7 @@ func (db *DB) UpdateReminder(ctx context.Context, userID, id uuid.UUID, in remin
 	if !dueAt.Equal(cur.DueAt) {
 		set["sent_due_at"] = nil
 		set["sent_advance_at"] = nil
+		set["snoozed_until"] = nil
 	}
 	res, err := db.collection("reminders").UpdateOne(ctx, bson.M{"_id": id, "user_id": userID}, bson.M{"$set": set})
 	if err != nil {

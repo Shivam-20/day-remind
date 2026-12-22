@@ -98,13 +98,19 @@ function formatDue(dueISO, tz) {
   return d.toLocaleString(undefined, { month: 'short', day: 'numeric', ...opts });
 }
 
+function effectiveDueTime(item) {
+  const due = new Date(item.due_at).getTime();
+  if (item.status === 'done' || item.status === 'cancelled') return due;
+  const snooze = item.snoozed_until ? new Date(item.snoozed_until).getTime() : 0;
+  return Math.max(due, snooze || 0);
+}
+
 function isOverdue(item) {
-  if (item.status === 'done' || item.status === 'cancelled') return false;
-  return new Date(item.due_at) < new Date();
+  return item.status === 'scheduled' && effectiveDueTime(item) < Date.now();
 }
 
 function overdueAge(item) {
-  const diffMs = Date.now() - new Date(item.due_at).getTime();
+  const diffMs = Date.now() - effectiveDueTime(item);
   const mins = Math.floor(diffMs / 60000);
   if (mins < 60) return `${mins}m late`;
   const hrs = Math.floor(mins / 60);
@@ -244,7 +250,8 @@ function lockedReminderRowHTML(item, opts = {}) {
   const cls = ['row-card', 'is-locked', isOverdue(item) ? 'overdue' : ''].filter(Boolean).join(' ');
   const menu = opts.menu === false ? '' : lockedOverflowMenuHTML(item);
   const metaParts = [];
-  metaParts.push(`<span class="row-when">${escapeHTML(formatDue(item.due_at, item.timezone))}</span>`);
+  metaParts.push(`<span class="row-when">${escapeHTML(formatDue(new Date(effectiveDueTime(item)).toISOString(), item.timezone))}</span>`);
+  if (item.snoozed_until && new Date(item.snoozed_until) > new Date()) metaParts.push(tagHTML('paused', 'snoozed'));
   if (item.recurrence) metaParts.push(`<span class="tag">${escapeHTML(item.recurrence)}</span>`);
   if (item.status === 'paused') metaParts.push(tagHTML('paused', 'paused'));
   if (item.status === 'done') metaParts.push(tagHTML('done', 'done'));
@@ -282,7 +289,8 @@ function reminderRowHTML(item, opts = {}) {
   const hover = rowHoverActions(item);
   const menu = opts.menu === false ? '' : rowOverflowMenuHTML(item);
   const metaParts = [];
-  metaParts.push(`<span class="row-when">${escapeHTML(formatDue(item.due_at, item.timezone))}</span>`);
+  metaParts.push(`<span class="row-when">${escapeHTML(formatDue(new Date(effectiveDueTime(item)).toISOString(), item.timezone))}</span>`);
+  if (item.status === 'scheduled' && item.snoozed_until && new Date(item.snoozed_until) > new Date()) metaParts.push(tagHTML('paused', 'snoozed'));
   if (item.recurrence) metaParts.push(`<span class="tag">${escapeHTML(item.recurrence)}</span>`);
   if (done && item.completed_at) metaParts.push(`<span>done ${escapeHTML(new Date(item.completed_at).toLocaleDateString())}</span>`);
   return `
