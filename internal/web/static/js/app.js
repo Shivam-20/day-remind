@@ -540,20 +540,27 @@ function bindReminderActions(container, rerender) {
 // ---------------------------------------------------------------- today
 
 function statTilesHTML(m) {
-  const tile = (pill, cls, icon, label, num, ctx) => `
-    <button class="stat-card stat-tile ${cls}" type="button" data-pill="${pill}">
-      <span class="stat-lbl"><span class="stat-icon" aria-hidden="true">${icon}</span>${label}</span>
+  const primary = (pill, cls, icon, label, num, ctx) => `
+    <button class="stat-tile summary-primary ${cls}" type="button" data-pill="${pill}">
+      <span class="summary-icon" aria-hidden="true">${actionIconSVG(icon)}</span>
+      <span class="summary-primary-copy"><span>${label}</span><small>${ctx}</small></span>
       <strong>${num}</strong>
-      <span class="stat-ctx">${ctx}</span>
+    </button>`;
+  const secondary = (pill, icon, label, num, context) => `
+    <button class="stat-tile summary-secondary" type="button" data-pill="${pill}" aria-label="${label}: ${num}, ${context}">
+      <span class="summary-secondary-icon" aria-hidden="true">${actionIconSVG(icon)}</span>
+      <span>${label}</span><strong>${num}</strong>
     </button>`;
   return `
     <section class="summary-panel" aria-label="Reminder summary">
-      <div class="stats-row summary-stats" role="group" aria-label="Summary">
-        ${tile('today', 'accent', '☀️', 'Due today', m.today, m.todayCtx)}
-        ${tile('overdue', m.overdue ? 'danger' : '', '⏰', 'Overdue', m.overdue, m.overdueCtx)}
-        ${tile('upcoming', 'upcoming', '🗓️', 'Upcoming', m.upcoming, m.upcomingCtx)}
-        ${tile('paused', 'paused', '⏸️', 'Paused', m.paused, 'resume anytime')}
-        ${tile('done', 'done', '✅', 'Completed', m.doneWeek, 'this week')}
+      <div class="summary-primary-row">
+        ${primary('today', 'due-today', 'sun', 'Due today', m.today, m.todayCtx)}
+        ${primary('overdue', m.overdue ? 'has-overdue' : '', 'clock', 'Overdue', m.overdue, m.overdueCtx)}
+      </div>
+      <div class="summary-secondary-row" role="group" aria-label="More reminder views">
+        ${secondary('upcoming', 'calendar', 'Upcoming', m.upcoming, 'scheduled ahead')}
+        ${secondary('paused', 'pause', 'Paused', m.paused, 'paused reminders')}
+        ${secondary('done', 'check', 'Completed', m.doneWeek, 'this week')}
       </div>
     </section>`;
 }
