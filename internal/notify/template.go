@@ -48,6 +48,8 @@ type TemplateData struct {
 	LeadTime    string
 	Kind        string // "due" or "advance"
 	Advance     bool
+	Amount      string // formatted money, empty unless this is a bill or subscription
+	MoneyLabel  string // "Bill" or "Subscription", empty otherwise
 }
 
 // TemplateVariables documents the data set for the editor UI.
@@ -61,6 +63,8 @@ var TemplateVariables = []struct{ Name, Description string }{
 	{".LeadTime", "How far ahead an advance notice is, e.g. \"1 hour\""},
 	{".Kind", "\"due\" or \"advance\""},
 	{".Advance", "true for the advance notice, false for the due one"},
+	{".Amount", "Formatted amount for a bill or subscription, empty otherwise"},
+	{".MoneyLabel", "Bill or Subscription, empty for an ordinary reminder"},
 }
 
 // DefaultTemplates is the built-in wording. It is also the final fallback when
@@ -83,6 +87,7 @@ func DefaultTemplates() TemplateSet {
             {{if .Advance}}Heads up — this is due in {{.LeadTime}}.{{else}}This is your reminder.{{end}}
           </p>
           <h1 style="margin:0 0 12px;font-size:20px;line-height:1.3;color:#171b26;">{{.Title}}</h1>
+          {{if .Amount}}<p style="margin:0 0 18px;font-size:18px;font-weight:700;color:#171b26;">{{.Amount}}</p>{{end}}
           {{if .Description}}<p style="margin:0 0 18px;color:#3c4354;font-size:15px;line-height:1.5;">{{.Description}}</p>{{end}}
           <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;background:#f7f8fa;border-radius:8px;">
             <tr>
@@ -105,14 +110,16 @@ func DefaultTemplates() TemplateSet {
 		EmailText: `{{if .Advance}}Heads up — this is due in {{.LeadTime}}.{{else}}This is your reminder.{{end}}
 
 {{.Title}}
-{{if .Description}}
+{{if .Amount}}{{.Amount}}
+{{end}}{{if .Description}}
 {{.Description}}
 {{end}}
 Due: {{.DueAt}}
 {{if ne .Priority "normal"}}Priority: {{.Priority}}
 {{end}}`,
 		TelegramText: `*{{if .Advance}}Reminder in {{.LeadTime}}: {{end}}{{.Title}}*
-{{if .Description}}
+{{if .Amount}}{{.Amount}}
+{{end}}{{if .Description}}
 {{.Description}}
 {{end}}
 🕑 {{.DueAt}}{{if ne .Priority "normal"}}
@@ -227,6 +234,8 @@ func (m Message) Data() TemplateData {
 		LeadTime:    lead,
 		Kind:        kind,
 		Advance:     m.Advance,
+		Amount:      m.Amount,
+		MoneyLabel:  m.MoneyLabel,
 	}
 }
 
@@ -241,6 +250,8 @@ func escapeData(d TemplateData) TemplateData {
 	d.Priority = escapeMarkdown(d.Priority)
 	d.DisplayName = escapeMarkdown(d.DisplayName)
 	d.LeadTime = escapeMarkdown(d.LeadTime)
+	d.Amount = escapeMarkdown(d.Amount)
+	d.MoneyLabel = escapeMarkdown(d.MoneyLabel)
 	return d
 }
 

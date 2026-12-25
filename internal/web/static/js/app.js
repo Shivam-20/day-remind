@@ -10,6 +10,7 @@ const state = {
 function allRoutes() {
   return {
     '/today': renderToday,
+    '/bills': renderBills,
     '/reminders': renderReminders,
     '/reminders/new': renderNewReminderPage,
     '/settings': renderSettings,
@@ -138,6 +139,7 @@ function shellNavHTML(active) {
   const c = navCounts();
   const links = [
     { href: '#/today', path: '/today', label: 'Today', icon: 'sun', count: c.today, hot: c.overdue },
+    { href: '#/bills', path: '/bills', label: 'Bills', icon: 'card' },
     { href: '#/calendar', path: '/calendar', label: 'Calendar', icon: 'calendar' },
     { href: '#/lists', path: '/lists', label: 'Lists', icon: 'list', count: c.lists },
     { href: '#/reminders', path: '/reminders', label: 'All reminders', icon: 'layers', count: c.all },
@@ -201,6 +203,7 @@ function shellHTML(active, mainHTML, crumbLabel) {
     </div>
     <nav class="bottom-nav" aria-label="Mobile">
       <a href="#/today" class="${active === '/today' ? 'active' : ''}">${iconHTML('sun')}Today</a>
+      <a href="#/bills" class="${active === '/bills' ? 'active' : ''}">${iconHTML('card')}Bills</a>
       <a href="#/calendar" class="${active === '/calendar' ? 'active' : ''}">${iconHTML('calendar')}Calendar</a>
       <a href="#/lists" class="${active === '/lists' ? 'active' : ''}">${iconHTML('list')}Lists</a>
       <a href="#/reminders" class="${active === '/reminders' ? 'active' : ''}">${iconHTML('layers')}All</a>
@@ -337,6 +340,13 @@ async function runReminderAction(btn, rerender) {
   if (action === 'pin') await API.patch(`/api/reminders/${id}`, { pinned: true });
   if (action === 'unpin') await API.patch(`/api/reminders/${id}`, { pinned: false });
   if (action === 'done') await API.post(`/api/reminders/${id}/done`);
+  if (action === 'paid') await API.post(`/api/reminders/${id}/paid`);
+  if (action === 'charged') await API.post(`/api/reminders/${id}/charged`);
+  if (action === 'restore') await API.post(`/api/reminders/${id}/restore`);
+  if (action === 'cancel-sub') {
+    confirmCancelSubscription(id, rerender);
+    return;
+  }
   if (action === 'pause') await API.post(`/api/reminders/${id}/pause`);
   if (action === 'resume') await API.post(`/api/reminders/${id}/resume`);
   if (action === 'snooze') {
@@ -357,7 +367,8 @@ async function runReminderAction(btn, rerender) {
     confirmDeleteReminder(id, rerender);
     return;
   }
-  showToast(action === 'done' ? 'Nice — done' : 'Updated');
+  const notes = { done: 'Nice — done', paid: 'Marked paid', charged: 'Charge confirmed', restore: 'Restored' };
+  showToast(notes[action] || 'Updated');
   await rerender();
 }
 
@@ -375,11 +386,16 @@ function bindReminderActions(container, rerender) {
       return;
     }
     btn.addEventListener('click', async () => {
+      if (btn.disabled) return;
+      const lock = btn.dataset.action === 'paid' || btn.dataset.action === 'charged';
+      if (lock) btn.disabled = true;
       try {
         closeAllMenus();
         await runReminderAction(btn, rerender);
       } catch (err) {
         showToast(err.message, 'error');
+      } finally {
+        if (lock && btn.isConnected) btn.disabled = false;
       }
     });
   });
@@ -2373,4 +2389,252 @@ function bindMailLibrary(scope, after) {
       out.innerHTML = `<p class="test-result bad">${escapeHTML(err.message)}</p>`;
     }
   });
+}
+
+// ---------------------------------------------------------------- bills
+
+function isBillingItem(item) {
+  return item && (item.kind === 'bill' || item.kind === 'subscription');
+}
+
+function billDueInputValue(iso, tz) {
+  const d = new Date(iso || Date.now());
+  if (Number.isNaN(d.getTime())) return { date: '', time: '09:00' };
+  const zone = typeof safeTimeZone === 'function' ? safeTimeZone(tz) : undefined;
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: zone || undefined,
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(d);
+  const get = (type) => parts.find((p) => p.type === type)?.value || '';
+  return { date: `${get('year')}-${get('month')}-${get('day')}`, time: `${get('hour')}:${get('minute')}` };
+}
+
+function billDueISO(date, time) {
+  const local = new Date(`${date}T${time || '09:00'}`);
+  if (Number.isNaN(local.getTime())) return '';
+  return local.toISOString();
+}
+
+function confirmCancelSubscription(id, onConfirm) {
+  const item = (state.reminders || []).find((r) => r.id === id);
+  const name = item?.title || 'this subscription';
+  const drawer = openDrawer('Cancel subscription', `
+    <p style="margin-top:0">Cancel <strong>${escapeHTML(name)}</strong>? Future reminders stop. The record stays so you can restore it.</p>
+  `, `<button class="btn" type="button" data-close-drawer>Keep it</button><button class="btn btn-danger" id="confirm-cancel-sub">Cancel subscription</button>`);
+  drawer.querySelector('#confirm-cancel-sub')?.addEventListener('click', async () => {
+    const btn = drawer.querySelector('#confirm-cancel-sub');
+    btn.disabled = true;
+    try {
+      await API.post(`/api/reminders/${id}/cancel`);
+      closeDrawer();
+      showToast('Subscription cancelled');
+      await onConfirm();
+    } catch (err) {
+      btn.disabled = false;
+      showToast(err.message, 'error');
+    }
+  });
+}
+
+function openBillForm(kind, existing) {
+  const item = existing || null;
+  let selected = item?.kind || kind || 'bill';
+  const tz = item?.timezone || state.user?.timezone || '';
+  const due = item ? billDueInputValue(item.due_at, tz) : { date: '', time: '09:00' };
+  if (!item && !due.date) {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    due.date = `${y}-${m}-${d}`;
+  }
+  const major = item ? (Number(item.amount_minor) / 100).toFixed(2).replace(/\.00$/, '') : '';
+  const recur = item?.recurrence === 'yearly' ? 'yearly' : 'monthly';
+  const drawer = openDrawer(selected === 'subscription' ? 'Edit subscription' : (item ? 'Edit bill' : 'Add bill'), `
+    <div class="bill-seg" role="tablist">
+      <button type="button" data-kind="bill" class="${selected === 'bill' ? 'on' : ''}">Bill</button>
+      <button type="button" data-kind="subscription" class="${selected === 'subscription' ? 'on' : ''}">Subscription</button>
+    </div>
+    <p class="bill-hint" id="bill-hint"></p>
+    <div class="field"><label for="bill-name">Name</label><input id="bill-name" value="${escapeHTML(item?.title || '')}" required></div>
+    <div class="two-col">
+      <div class="field"><label for="bill-amount">Amount</label><input id="bill-amount" inputmode="decimal" value="${escapeHTML(major)}" required></div>
+      <div class="field"><label for="bill-currency">Currency</label><input id="bill-currency" value="${escapeHTML(item?.currency || 'INR')}" maxlength="3"></div>
+    </div>
+    <div class="two-col">
+      <div class="field"><label for="bill-date">First due date</label><input id="bill-date" type="date" value="${escapeHTML(due.date)}" required></div>
+      <div class="field"><label for="bill-time">Time</label><input id="bill-time" type="time" value="${escapeHTML(due.time || '09:00')}"></div>
+    </div>
+    <p class="bill-hint">Time starts at 9:00. The day of this date is the monthly anchor. Day 31 uses the last day of a short month, then returns to the 31st.</p>
+    <div class="field">
+      <label>Repeat</label>
+      <div class="bill-seg" id="bill-repeat">
+        <button type="button" data-recur="monthly" class="${recur === 'monthly' ? 'on' : ''}">Monthly</button>
+        <button type="button" data-recur="yearly" class="${recur === 'yearly' ? 'on' : ''}">Yearly</button>
+      </div>
+    </div>
+    <div class="field"><label for="bill-note">Note</label><textarea id="bill-note" rows="3" placeholder="Optional">${escapeHTML(item?.description || '')}</textarea></div>
+  `, `<button class="btn" type="button" data-close-drawer>Cancel</button><button class="btn btn-primary" id="bill-save">Add bill</button>`);
+
+  const hint = drawer.querySelector('#bill-hint');
+  const save = drawer.querySelector('#bill-save');
+  const title = drawer.querySelector('.drawer-header h2');
+  const syncKind = () => {
+    drawer.querySelectorAll('[data-kind]').forEach((btn) => btn.classList.toggle('on', btn.dataset.kind === selected));
+    const editing = Boolean(item);
+    if (selected === 'subscription') {
+      title.textContent = editing ? 'Edit subscription' : 'Add subscription';
+      save.textContent = editing ? 'Save subscription' : 'Add subscription';
+      hint.textContent = 'A subscription stays on this date until you confirm the charge. You can pause or cancel it later.';
+    } else {
+      title.textContent = editing ? 'Edit bill' : 'Add bill';
+      save.textContent = editing ? 'Save bill' : 'Add bill';
+      hint.textContent = 'A bill stays overdue until you mark it paid.';
+    }
+  };
+  syncKind();
+  drawer.querySelectorAll('[data-kind]').forEach((btn) => btn.addEventListener('click', () => {
+    selected = btn.dataset.kind;
+    syncKind();
+  }));
+  drawer.querySelectorAll('[data-recur]').forEach((btn) => btn.addEventListener('click', () => {
+    drawer.querySelectorAll('[data-recur]').forEach((other) => other.classList.toggle('on', other === btn));
+  }));
+  save.addEventListener('click', async () => {
+    const name = drawer.querySelector('#bill-name').value.trim();
+    const amount = drawer.querySelector('#bill-amount').value.trim();
+    const currency = drawer.querySelector('#bill-currency').value.trim().toUpperCase() || 'INR';
+    const date = drawer.querySelector('#bill-date').value;
+    const time = drawer.querySelector('#bill-time').value || '09:00';
+    const note = drawer.querySelector('#bill-note').value.trim();
+    const recurrence = drawer.querySelector('[data-recur].on')?.dataset.recur || 'monthly';
+    if (!name) { showToast('Name is required', 'error'); return; }
+    if (parseAmountMajor(amount) == null || parseAmountMajor(amount) <= 0) {
+      showToast('Enter an amount greater than zero', 'error');
+      return;
+    }
+    const dueAt = billDueISO(date, time);
+    if (!dueAt) { showToast('Choose a due date', 'error'); return; }
+    const body = {
+      title: name,
+      description: note,
+      due_at: dueAt,
+      timezone: tz || state.user?.timezone || '',
+      kind: selected,
+      amount,
+      currency,
+      recurrence,
+    };
+    save.disabled = true;
+    try {
+      if (item) await API.patch(`/api/reminders/${item.id}`, body);
+      else await API.post('/api/reminders', body);
+      closeDrawer();
+      showToast(item ? 'Saved' : (selected === 'subscription' ? 'Subscription added' : 'Bill added'));
+      await renderBills();
+    } catch (err) {
+      save.disabled = false;
+      showToast(err.message, 'error');
+    }
+  });
+}
+
+function billRowHTML(item) {
+  const overdue = item.status === 'scheduled' && isOverdue(item);
+  const cls = ['row-card', 'bills-row', overdue ? 'overdue' : '', item.status === 'paused' ? 'is-paused' : ''].filter(Boolean).join(' ');
+  const kind = item.kind === 'subscription' ? 'Subscription' : 'Bill';
+  const kindCls = item.kind === 'subscription' ? 'kind-sub' : 'kind-bill';
+  const when = formatDue(item.due_at, item.timezone);
+  const cadence = item.recurrence === 'yearly' ? 'yearly' : `monthly · day ${item.billing_day || ''}`;
+  let extra = '';
+  if (item.status === 'paused') extra = '<span class="tag tag-paused">Paused</span><span>No reminder until you resume</span>';
+  else if (item.kind === 'subscription' && item.status === 'scheduled' && !overdue) extra = '<span>Will charge</span>';
+  else if (overdue) extra = '<span class="row-late">Overdue</span>';
+  let actions = '';
+  if (item.status === 'cancelled') {
+    actions = `<button class="btn btn-sm" type="button" data-action="restore" data-id="${escapeHTML(item.id)}">Restore</button>`;
+  } else if (item.status === 'paused') {
+    actions = `<button class="btn btn-sm" type="button" data-action="resume" data-id="${escapeHTML(item.id)}">Resume</button>`;
+  } else if (item.kind === 'subscription') {
+    actions = `<button class="btn btn-sm" type="button" data-action="charged" data-id="${escapeHTML(item.id)}">Confirm charged</button><button class="btn btn-sm" type="button" data-action="pause" data-id="${escapeHTML(item.id)}">Pause</button><button class="btn btn-ghost btn-sm" type="button" data-action="cancel-sub" data-id="${escapeHTML(item.id)}">Cancel</button>`;
+  } else {
+    actions = `<button class="btn btn-primary btn-sm" type="button" data-action="paid" data-id="${escapeHTML(item.id)}">Mark paid</button>`;
+  }
+  return `
+    <article class="${cls}" data-id="${escapeHTML(item.id)}">
+      <div class="row-main">
+        <div class="row-title"><button type="button" class="bill-title-btn" data-edit-bill="${escapeHTML(item.id)}">${escapeHTML(item.title)}</button> <span class="tag ${kindCls}">${kind}</span></div>
+        <div class="row-meta"><span class="row-when">${escapeHTML(when)}</span><span class="tag">${escapeHTML(cadence)}</span>${extra}</div>
+      </div>
+      <div class="bills-amt">${escapeHTML(formatMoney(item.amount_minor, item.currency))}<small>${escapeHTML(item.currency || '')}</small></div>
+      <div class="row-actions">${actions}</div>
+    </article>`;
+}
+
+function billSection(title, items, overdue) {
+  if (!items.length) return '';
+  return `<div class="sec-head${overdue ? ' overdue' : ''}"><h2>${title}</h2><span class="sec-count">${items.length}</span></div>${items.map(billRowHTML).join('')}`;
+}
+
+async function renderBills() {
+  await loadReminders();
+  const items = (state.reminders || []).filter(isBillingItem);
+  const now = new Date();
+  const active = items.filter((r) => r.status === 'scheduled');
+  const overdue = active.filter((r) => isOverdue(r));
+  const thisMonth = active.filter((r) => {
+    if (isOverdue(r)) return false;
+    const d = new Date(r.due_at);
+    return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
+  });
+  const later = active.filter((r) => !overdue.includes(r) && !thisMonth.includes(r));
+  const paused = items.filter((r) => r.status === 'paused');
+  const cancelled = items.filter((r) => r.status === 'cancelled');
+  const dueSum = [...overdue, ...thisMonth].reduce((sum, r) => sum + (Number(r.amount_minor) || 0), 0);
+  const dueNames = [...overdue, ...thisMonth].map((r) => r.title);
+  const dueLabel = dueNames.length ? dueNames.slice(0, 3).join(', ') + (dueNames.length > 3 ? ` +${dueNames.length - 3}` : '') : 'Nothing due this month';
+  const currency = (overdue[0] || thisMonth[0] || items[0])?.currency || 'INR';
+  const main = `
+    <div class="page-header-row">
+      <div>
+        <h1 class="page-title">Bills</h1>
+        <p class="page-sub" style="margin-bottom:0">Recurring payments and subscriptions. Each stays due until you handle it.</p>
+      </div>
+      <div class="bills-actions">
+        <button class="btn btn-sm" type="button" id="add-subscription">Add subscription</button>
+        <button class="btn btn-primary btn-sm" type="button" id="add-bill">Add bill</button>
+      </div>
+    </div>
+    <div class="stats-row" style="margin-top:18px">
+      <div class="stat-card${overdue.length ? ' stat-card-danger' : ''}">
+        <span>Overdue</span>
+        <strong>${overdue.length}</strong>
+        <span>Still waiting to be handled</span>
+      </div>
+      <div class="stat-card">
+        <span>Due this month</span>
+        <strong>${escapeHTML(formatMoney(dueSum, currency))}</strong>
+        <span>${escapeHTML(dueLabel)}</span>
+      </div>
+    </div>
+    ${items.length ? '' : '<p class="page-sub">No bills yet. Add a bill you pay, or a subscription that charges you.</p>'}
+    ${billSection('Overdue', overdue, true)}
+    ${billSection('This month', thisMonth, false)}
+    ${billSection('Later', later, false)}
+    ${billSection('Paused', paused, false)}
+    ${billSection('Cancelled', cancelled, false)}
+  `;
+  document.getElementById('app').innerHTML = shellHTML('/bills', main, 'Bills');
+  bindShell('/bills');
+  const rerender = () => renderBills();
+  document.getElementById('add-bill')?.addEventListener('click', () => openBillForm('bill'));
+  document.getElementById('add-subscription')?.addEventListener('click', () => openBillForm('subscription'));
+  document.querySelectorAll('[data-edit-bill]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const found = items.find((r) => r.id === btn.dataset.editBill);
+      if (found) openBillForm(found.kind, found);
+    });
+  });
+  bindReminderActions(document.getElementById('main'), rerender);
 }

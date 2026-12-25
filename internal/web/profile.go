@@ -143,11 +143,24 @@ func (s *Server) handleExportICal(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(&b, "DTSTART:%s\r\n", start.Format("20060102T150405Z"))
 		fmt.Fprintf(&b, "DTEND:%s\r\n", start.Add(30*time.Minute).Format("20060102T150405Z"))
 		fmt.Fprintf(&b, "SUMMARY:%s\r\n", icalEscape(item.Title))
-		if item.Description != "" {
-			fmt.Fprintf(&b, "DESCRIPTION:%s\r\n", icalEscape(item.Description))
+		desc := item.Description
+		if reminder.IsBilling(item.Kind) {
+			money := reminder.FormatAmount(item.AmountMinor, item.Currency)
+			if desc == "" {
+				desc = money
+			} else {
+				desc = money + "\n" + desc
+			}
 		}
-		if rule, ok := icalRRule(item.Recurrence); ok {
-			fmt.Fprintf(&b, "RRULE:%s\r\n", rule)
+		if desc != "" {
+			fmt.Fprintf(&b, "DESCRIPTION:%s\r\n", icalEscape(desc))
+		}
+		// A monthly billing anchor does not match a plain FREQ=MONTHLY rule,
+		// which would drift on short months. Export the next due only.
+		if !reminder.IsBilling(item.Kind) {
+			if rule, ok := icalRRule(item.Recurrence); ok {
+				fmt.Fprintf(&b, "RRULE:%s\r\n", rule)
+			}
 		}
 		if item.Status == reminder.StatusDone {
 			b.WriteString("STATUS:COMPLETED\r\n")

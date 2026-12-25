@@ -26,6 +26,10 @@ type Message struct {
 	Advance     bool
 	LeadTime    time.Duration
 	DisplayName string
+	// Amount and MoneyLabel are set for bills and subscriptions. Empty for
+	// an ordinary reminder, so a template that does not mention them is unchanged.
+	Amount     string
+	MoneyLabel string
 }
 
 // Sender delivers a rendered message to one address on one channel.

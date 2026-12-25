@@ -265,7 +265,11 @@ func (b *Bot) cmdList(ctx context.Context, chatID int64, user storage.User) {
 		if storage.FireTime(r).Before(b.now()) {
 			mark = " ⚠️"
 		}
-		sb.WriteString(fmt.Sprintf("\n%d\\. %s\n    %s%s\n", i+1, escape(r.Title), escape(formatWhen(r, user)), mark))
+		title := r.Title
+		if reminder.IsBilling(r.Kind) {
+			title = title + " · " + reminder.FormatAmount(r.AmountMinor, r.Currency)
+		}
+		sb.WriteString(fmt.Sprintf("\n%d\\. %s\n    %s%s\n", i+1, escape(title), escape(formatWhen(r, user)), mark))
 	}
 	sb.WriteString("\n" + escape("Use /done <number> or /snooze <number> <duration>."))
 	b.reply(ctx, chatID, sb.String())
@@ -305,6 +309,20 @@ func (b *Bot) cmdAdd(ctx context.Context, chatID int64, user storage.User, rest 
 func (b *Bot) cmdDone(ctx context.Context, chatID int64, user storage.User, rest string) {
 	item, ok := b.resolveIndex(ctx, chatID, user, strings.TrimSpace(rest), "/done <number>")
 	if !ok {
+		return
+	}
+	if reminder.IsBilling(item.Kind) {
+		updated, err := b.db.AcknowledgeBilling(ctx, user.ID, item.ID, b.now())
+		if err != nil {
+			log.Printf("bot: done: %v", err)
+			b.reply(ctx, chatID, escape("Could not update that reminder."))
+			return
+		}
+		verb := "Marked paid"
+		if item.Kind == reminder.KindSubscription {
+			verb = "Confirmed the charge"
+		}
+		b.reply(ctx, chatID, "✓ "+escape(verb+": "+item.Title)+"\n"+escape("Next: "+formatWhen(updated, user)))
 		return
 	}
 	status := reminder.StatusDone
@@ -399,9 +417,20 @@ func (b *Bot) handleCallback(ctx context.Context, u notify.Update) {
 	var note string
 	switch action {
 	case "done":
-		status := reminder.StatusDone
-		_, err = b.db.UpdateReminder(ctx, user.ID, id, reminder.UpdateInput{Status: &status})
-		note = "Marked done"
+		var cur reminder.Reminder
+		cur, err = b.db.GetReminder(ctx, user.ID, id)
+		if err == nil && reminder.IsBilling(cur.Kind) {
+			_, err = b.db.AcknowledgeBilling(ctx, user.ID, id, b.now())
+			if cur.Kind == reminder.KindSubscription {
+				note = "Charge confirmed"
+			} else {
+				note = "Marked paid"
+			}
+		} else if err == nil {
+			status := reminder.StatusDone
+			_, err = b.db.UpdateReminder(ctx, user.ID, id, reminder.UpdateInput{Status: &status})
+			note = "Marked done"
+		}
 	case "snooze1h":
 		_, err = b.db.SnoozeReminder(ctx, user.ID, id, b.now().Add(time.Hour))
 		note = "Snoozed 1 hour"

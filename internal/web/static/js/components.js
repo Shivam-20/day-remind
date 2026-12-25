@@ -154,6 +154,7 @@ function actionIconSVG(name) {
     layers: `<svg ${s}><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>`,
     list: `<svg ${s}><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>`,
     calendar: `<svg ${s}><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>`,
+    card: `<svg ${s}><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/></svg>`,
     'calendar-plus': `<svg ${s}><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h10"/><path d="M15 15v6M12 18h6"/></svg>`,
     moon: `<svg ${s}><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`,
     'log-out': `<svg ${s}><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><path d="M21 12H9"/></svg>`,
@@ -187,6 +188,27 @@ function actionIconSVG(name) {
 
 function iconHTML(name, cls = '') {
   return `<span class="btn-icon${cls ? ` ${cls}` : ''}" aria-hidden="true">${actionIconSVG(name)}</span>`;
+}
+
+function formatMoney(minor, currency) {
+  const n = Number(minor);
+  if (!Number.isFinite(n)) return '';
+  const sign = n < 0 ? '-' : '';
+  const abs = Math.abs(Math.round(n));
+  const whole = Math.floor(abs / 100);
+  const frac = String(abs % 100).padStart(2, '0');
+  const grouped = whole.toLocaleString('en-US');
+  const code = String(currency || '').toUpperCase();
+  const symbols = { INR: '₹', USD: '$', EUR: '€', GBP: '£' };
+  return symbols[code] ? `${sign}${symbols[code]}${grouped}.${frac}` : `${sign}${code} ${grouped}.${frac}`.trim();
+}
+
+function parseAmountMajor(raw) {
+  const s = String(raw || '').trim().replace(/,/g, '');
+  if (!/^\d+(\.\d{1,2})?$/.test(s)) return null;
+  const [w, f = ''] = s.split('.');
+  const frac = (f + '00').slice(0, 2);
+  return Number(w) * 100 + Number(frac);
 }
 
 // ---------------------------------------------------------------- reminder rows
@@ -232,13 +254,24 @@ function reminderRowHTML(item, opts = {}) {
     item.status === 'done' ? 'is-done' : '',
   ].filter(Boolean).join(' ');
   const done = item.status === 'done';
-  const check = done
-    ? `<input class="row-check" type="checkbox" checked disabled aria-label="Completed">`
-    : `<input class="row-check" type="checkbox" data-action="done" data-id="${escapeHTML(item.id)}" aria-label="Mark ${escapeHTML(item.title)} as done">`;
+  let check;
+  if (item.kind === 'subscription') {
+    check = '<span class="row-check-spacer" aria-hidden="true"></span>';
+  } else if (done) {
+    check = `<input class="row-check" type="checkbox" checked disabled aria-label="Completed">`;
+  } else if (item.kind === 'bill') {
+    check = `<input class="row-check" type="checkbox" data-action="paid" data-id="${escapeHTML(item.id)}" aria-label="Mark ${escapeHTML(item.title)} paid">`;
+  } else {
+    check = `<input class="row-check" type="checkbox" data-action="done" data-id="${escapeHTML(item.id)}" aria-label="Mark ${escapeHTML(item.title)} as done">`;
+  }
   const hover = rowHoverActions(item);
   const menu = opts.menu === false ? '' : rowOverflowMenuHTML(item);
   const metaParts = [];
   metaParts.push(`<span class="row-when">${escapeHTML(formatDue(item.due_at, item.timezone))}</span>`);
+  if (item.kind === 'bill' || item.kind === 'subscription') {
+    metaParts.push(`<span class="tag ${item.kind === 'bill' ? 'kind-bill' : 'kind-sub'}">${item.kind === 'bill' ? 'bill' : 'subscription'}</span>`);
+    metaParts.push(`<span>${escapeHTML(formatMoney(item.amount_minor, item.currency))}</span>`);
+  }
   if (item.recurrence) metaParts.push(`<span class="tag">${escapeHTML(item.recurrence)}</span>`);
   if (done && item.completed_at) metaParts.push(`<span>done ${escapeHTML(new Date(item.completed_at).toLocaleDateString())}</span>`);
   return `

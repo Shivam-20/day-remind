@@ -181,6 +181,14 @@ func (s *Scheduler) dispatch(ctx context.Context, snap *delivery.Snapshot, u sto
 		LeadTime:    lead,
 		DisplayName: u.DisplayName,
 	}
+	if reminder.IsBilling(r.Kind) {
+		msg.Amount = reminder.FormatAmount(r.AmountMinor, r.Currency)
+		if r.Kind == reminder.KindSubscription {
+			msg.MoneyLabel = "Subscription"
+		} else {
+			msg.MoneyLabel = "Bill"
+		}
+	}
 
 	var wg sync.WaitGroup
 	results := make([]bool, len(targets))

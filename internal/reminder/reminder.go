@@ -38,8 +38,13 @@ type Reminder struct {
 	SentDueAt     *time.Time
 	SentAdvanceAt *time.Time
 	Recurrence    string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	// Kind is empty for an ordinary reminder, or bill / subscription.
+	Kind        string
+	AmountMinor int64
+	Currency    string
+	BillingDay  int
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 type CreateInput struct {
@@ -50,6 +55,10 @@ type CreateInput struct {
 	Priority    string
 	ListID      *uuid.UUID
 	Recurrence  string
+	Kind        string
+	AmountMinor int64
+	Currency    string
+	BillingDay  int
 }
 
 type UpdateInput struct {
@@ -62,6 +71,10 @@ type UpdateInput struct {
 	Pinned      *bool
 	ListID      *uuid.UUID
 	Recurrence  *string
+	Kind        *string
+	AmountMinor *int64
+	Currency    *string
+	BillingDay  *int
 }
 
 type ListFilter struct {

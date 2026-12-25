@@ -34,6 +34,10 @@ type reminderDoc struct {
 	SentDueAt     *time.Time `bson:"sent_due_at,omitempty"`
 	SentAdvanceAt *time.Time `bson:"sent_advance_at,omitempty"`
 	Recurrence    string     `bson:"recurrence,omitempty"`
+	Kind          string     `bson:"kind,omitempty"`
+	AmountMinor   int64      `bson:"amount_minor,omitempty"`
+	Currency      string     `bson:"currency,omitempty"`
+	BillingDay    int        `bson:"billing_day,omitempty"`
 	CreatedAt     time.Time  `bson:"created_at"`
 	UpdatedAt     time.Time  `bson:"updated_at"`
 }
@@ -57,6 +61,10 @@ func reminderFromDoc(doc reminderDoc) reminder.Reminder {
 		SentDueAt:     doc.SentDueAt,
 		SentAdvanceAt: doc.SentAdvanceAt,
 		Recurrence:    doc.Recurrence,
+		Kind:          doc.Kind,
+		AmountMinor:   doc.AmountMinor,
+		Currency:      doc.Currency,
+		BillingDay:    doc.BillingDay,
 		CreatedAt:     doc.CreatedAt,
 		UpdatedAt:     doc.UpdatedAt,
 	}
@@ -77,13 +85,21 @@ func (db *DB) CreateReminder(ctx context.Context, userID uuid.UUID, in reminder.
 	if !reminder.ValidPriority(priority) {
 		return reminder.Reminder{}, fmt.Errorf("%w: unknown priority %q", ErrInvalid, priority)
 	}
-	recur := strings.TrimSpace(in.Recurrence)
-	if !reminder.ValidRecurrence(recur) {
-		return reminder.Reminder{}, fmt.Errorf("%w: unknown recurrence %q", ErrInvalid, recur)
-	}
 	tz := strings.TrimSpace(in.Timezone)
 	if tz == "" {
 		tz = defaultTimezone
+	}
+	bill, err := reminder.NormalizeBilling(reminder.BillingInput{
+		Kind:        in.Kind,
+		AmountMinor: in.AmountMinor,
+		Currency:    in.Currency,
+		BillingDay:  in.BillingDay,
+		Recurrence:  in.Recurrence,
+		DueAt:       in.DueAt,
+		Timezone:    tz,
+	})
+	if err != nil {
+		return reminder.Reminder{}, fmt.Errorf("%w: %s", ErrInvalid, err.Error())
 	}
 	now := time.Now().UTC()
 	doc := reminderDoc{
@@ -96,11 +112,15 @@ func (db *DB) CreateReminder(ctx context.Context, userID uuid.UUID, in reminder.
 		Timezone:    tz,
 		Status:      reminder.StatusScheduled,
 		Priority:    priority,
-		Recurrence:  recur,
+		Recurrence:  bill.Recurrence,
+		Kind:        bill.Kind,
+		AmountMinor: bill.AmountMinor,
+		Currency:    bill.Currency,
+		BillingDay:  bill.BillingDay,
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
-	_, err := db.collection("reminders").InsertOne(ctx, doc)
+	_, err = db.collection("reminders").InsertOne(ctx, doc)
 	if err != nil {
 		return reminder.Reminder{}, err
 	}
@@ -232,13 +252,47 @@ func (db *DB) UpdateReminder(ctx context.Context, userID, id uuid.UUID, in remin
 			return reminder.Reminder{}, fmt.Errorf("%w: unknown status %q", ErrInvalid, status)
 		}
 	}
+	// Marking a bill or subscription done is an acknowledgement. It must
+	// use the billing anchor, not AddDate, and a second concurrent call must
+	// not skip a cycle.
+	if in.Status != nil && *in.Status == reminder.StatusDone && reminder.IsBilling(cur.Kind) {
+		return db.AcknowledgeBilling(ctx, userID, id, time.Now().UTC())
+	}
 	recur := cur.Recurrence
 	if in.Recurrence != nil {
 		recur = strings.TrimSpace(*in.Recurrence)
-		if !reminder.ValidRecurrence(recur) {
-			return reminder.Reminder{}, fmt.Errorf("%w: unknown recurrence %q", ErrInvalid, recur)
-		}
 	}
+	kind := cur.Kind
+	if in.Kind != nil {
+		kind = strings.TrimSpace(*in.Kind)
+	}
+	amount := cur.AmountMinor
+	if in.AmountMinor != nil {
+		amount = *in.AmountMinor
+	}
+	currency := cur.Currency
+	if in.Currency != nil {
+		currency = *in.Currency
+	}
+	day := cur.BillingDay
+	if in.BillingDay != nil {
+		day = *in.BillingDay
+	} else if reminder.IsBilling(kind) && (in.DueAt != nil || in.Timezone != nil) {
+		day = 0
+	}
+	bill, err := reminder.NormalizeBilling(reminder.BillingInput{
+		Kind:        kind,
+		AmountMinor: amount,
+		Currency:    currency,
+		BillingDay:  day,
+		Recurrence:  recur,
+		DueAt:       dueAt,
+		Timezone:    tz,
+	})
+	if err != nil {
+		return reminder.Reminder{}, fmt.Errorf("%w: %s", ErrInvalid, err.Error())
+	}
+	recur = bill.Recurrence
 	if status == reminder.StatusDone {
 		if next, ok := reminder.NextDueAfter(dueAt, tz, recur, time.Now().UTC()); ok {
 			dueAt = next
@@ -273,6 +327,10 @@ func (db *DB) UpdateReminder(ctx context.Context, userID, id uuid.UUID, in remin
 		"status":       status,
 		"pinned":       pinned,
 		"recurrence":   recur,
+		"kind":         bill.Kind,
+		"amount_minor": bill.AmountMinor,
+		"currency":     bill.Currency,
+		"billing_day":  bill.BillingDay,
 		"list_id":      listID,
 		"completed_at": completedAt,
 		"updated_at":   time.Now().UTC(),
@@ -288,6 +346,100 @@ func (db *DB) UpdateReminder(ctx context.Context, userID, id uuid.UUID, in remin
 	}
 	if res.MatchedCount == 0 {
 		return reminder.Reminder{}, ErrNotFound
+	}
+	return db.GetReminder(ctx, userID, id)
+}
+
+// AcknowledgeBilling moves a bill or subscription to its next cycle and
+// re-arms delivery. The update matches the due date that was read, so two
+// overlapping acknowledgements advance one cycle, not two. now is the clock
+// the caller is using, so tests and the bot can pin the time.
+func (db *DB) AcknowledgeBilling(ctx context.Context, userID, id uuid.UUID, now time.Time) (reminder.Reminder, error) {
+	cur, err := db.GetReminder(ctx, userID, id)
+	if err != nil {
+		return reminder.Reminder{}, err
+	}
+	if !reminder.IsBilling(cur.Kind) {
+		return reminder.Reminder{}, fmt.Errorf("%w: not a bill or subscription", ErrInvalid)
+	}
+	if cur.Status != reminder.StatusScheduled {
+		return reminder.Reminder{}, fmt.Errorf("%w: resume it before marking this cycle handled", ErrInvalid)
+	}
+	next, ok := reminder.NextBillingDue(cur.DueAt, cur.Timezone, cur.Recurrence, cur.BillingDay, now)
+	if !ok {
+		return reminder.Reminder{}, fmt.Errorf("%w: could not compute the next due date", ErrInvalid)
+	}
+	res, err := db.collection("reminders").UpdateOne(ctx,
+		bson.M{"_id": id, "user_id": userID, "due_at": cur.DueAt, "status": reminder.StatusScheduled},
+		bson.M{"$set": bson.M{
+			"due_at":          next,
+			"sent_due_at":     nil,
+			"sent_advance_at": nil,
+			"snoozed_until":   nil,
+			"updated_at":      time.Now().UTC(),
+		}},
+	)
+	if err != nil {
+		return reminder.Reminder{}, err
+	}
+	if res.MatchedCount == 0 {
+		// Another acknowledgement already moved this cycle, or the row changed.
+		// Return the current row instead of stepping again.
+		return db.GetReminder(ctx, userID, id)
+	}
+	return db.GetReminder(ctx, userID, id)
+}
+
+// CancelSubscription stops future reminders for a subscription without
+// deleting it. Bills are paused or deleted instead.
+func (db *DB) CancelSubscription(ctx context.Context, userID, id uuid.UUID) (reminder.Reminder, error) {
+	cur, err := db.GetReminder(ctx, userID, id)
+	if err != nil {
+		return reminder.Reminder{}, err
+	}
+	if cur.Kind != reminder.KindSubscription {
+		return reminder.Reminder{}, fmt.Errorf("%w: only a subscription can be cancelled this way", ErrInvalid)
+	}
+	if cur.Status == reminder.StatusCancelled {
+		return cur, nil
+	}
+	_, err = db.collection("reminders").UpdateOne(ctx,
+		bson.M{"_id": id, "user_id": userID},
+		bson.M{"$set": bson.M{
+			"status":     reminder.StatusCancelled,
+			"updated_at": time.Now().UTC(),
+		}},
+	)
+	if err != nil {
+		return reminder.Reminder{}, err
+	}
+	return db.GetReminder(ctx, userID, id)
+}
+
+// RestoreBilling puts a cancelled bill or subscription back on its current
+// date and re-arms delivery. It does not skip to the next cycle.
+func (db *DB) RestoreBilling(ctx context.Context, userID, id uuid.UUID) (reminder.Reminder, error) {
+	cur, err := db.GetReminder(ctx, userID, id)
+	if err != nil {
+		return reminder.Reminder{}, err
+	}
+	if !reminder.IsBilling(cur.Kind) {
+		return reminder.Reminder{}, fmt.Errorf("%w: not a bill or subscription", ErrInvalid)
+	}
+	if cur.Status != reminder.StatusCancelled {
+		return cur, nil
+	}
+	_, err = db.collection("reminders").UpdateOne(ctx,
+		bson.M{"_id": id, "user_id": userID, "status": reminder.StatusCancelled},
+		bson.M{"$set": bson.M{
+			"status":          reminder.StatusScheduled,
+			"sent_due_at":     nil,
+			"sent_advance_at": nil,
+			"updated_at":      time.Now().UTC(),
+		}},
+	)
+	if err != nil {
+		return reminder.Reminder{}, err
 	}
 	return db.GetReminder(ctx, userID, id)
 }
