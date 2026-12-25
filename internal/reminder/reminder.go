@@ -47,8 +47,11 @@ type Reminder struct {
 	AmountMinor int64
 	Currency    string
 	BillingDay  int
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	WarnDays    int
+	// SentWarnAt records the early bill warning so the same cycle is not warned twice.
+	SentWarnAt *time.Time
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 type CreateInput struct {
@@ -63,6 +66,7 @@ type CreateInput struct {
 	AmountMinor int64
 	Currency    string
 	BillingDay  int
+	WarnDays    int
 	Hidden      bool
 }
 
@@ -81,6 +85,7 @@ type UpdateInput struct {
 	AmountMinor *int64
 	Currency    *string
 	BillingDay  *int
+	WarnDays    *int
 }
 
 type ListFilter struct {

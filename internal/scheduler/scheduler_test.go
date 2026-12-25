@@ -272,6 +272,58 @@ func TestAdvanceNoticeFiresThenDueFires(t *testing.T) {
 	}
 }
 
+func TestBillEarlyWarningFiresOnceThenDueStillFires(t *testing.T) {
+	db := testDB(t)
+	email := &fakeSender{name: notify.ChannelEmail}
+	senders := map[string]notify.Sender{notify.ChannelEmail: email}
+	now := time.Date(2026, 4, 1, 9, 0, 0, 0, time.UTC)
+	u := newUser(t, db, storage.NotifyPrefs{EmailEnabled: true}, nil)
+	if _, err := db.CreateReminder(context.Background(), u.ID, reminder.CreateInput{
+		Title: "Rent", DueAt: now.Add(2 * 24 * time.Hour), Timezone: "UTC",
+		Kind: reminder.KindBill, AmountMinor: 1500000, Currency: "INR",
+		Recurrence: reminder.RecurMonthly, WarnDays: 3,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	s := at(t, db, senders, now)
+	if _, err := s.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if email.count() != 1 || !email.sent[0].Advance || email.sent[0].LeadTime != 72*time.Hour {
+		t.Fatalf("expected one 3-day warning, got %d lead %v", email.count(), leadOf(email))
+	}
+	if _, err := s.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if email.count() != 1 {
+		t.Fatalf("early warning repeated: %d", email.count())
+	}
+
+	// A 1-day choice must not fire two days early.
+	email.sent = nil
+	if _, err := db.CreateReminder(context.Background(), u.ID, reminder.CreateInput{
+		Title: "Netflix", DueAt: now.Add(2 * 24 * time.Hour), Timezone: "UTC",
+		Kind: reminder.KindSubscription, AmountMinor: 64900, Currency: "INR",
+		Recurrence: reminder.RecurMonthly, WarnDays: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if email.count() != 0 {
+		t.Fatalf("1-day warning fired too early: %d", email.count())
+	}
+}
+
+func leadOf(email *fakeSender) time.Duration {
+	if len(email.sent) == 0 {
+		return 0
+	}
+	return email.sent[0].LeadTime
+}
+
 func TestVacationModeSuppressesDelivery(t *testing.T) {
 	db := testDB(t)
 	email := &fakeSender{name: notify.ChannelEmail}

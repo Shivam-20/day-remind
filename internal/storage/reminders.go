@@ -39,6 +39,8 @@ type reminderDoc struct {
 	AmountMinor   int64      `bson:"amount_minor,omitempty"`
 	Currency      string     `bson:"currency,omitempty"`
 	BillingDay    int        `bson:"billing_day,omitempty"`
+	WarnDays      int        `bson:"warn_days,omitempty"`
+	SentWarnAt    *time.Time `bson:"sent_warn_at,omitempty"`
 	CreatedAt     time.Time  `bson:"created_at"`
 	UpdatedAt     time.Time  `bson:"updated_at"`
 }
@@ -67,6 +69,8 @@ func reminderFromDoc(doc reminderDoc) reminder.Reminder {
 		AmountMinor:   doc.AmountMinor,
 		Currency:      doc.Currency,
 		BillingDay:    doc.BillingDay,
+		WarnDays:      doc.WarnDays,
+		SentWarnAt:    doc.SentWarnAt,
 		CreatedAt:     doc.CreatedAt,
 		UpdatedAt:     doc.UpdatedAt,
 	}
@@ -96,6 +100,7 @@ func (db *DB) CreateReminder(ctx context.Context, userID uuid.UUID, in reminder.
 		AmountMinor: in.AmountMinor,
 		Currency:    in.Currency,
 		BillingDay:  in.BillingDay,
+		WarnDays:    in.WarnDays,
 		Recurrence:  in.Recurrence,
 		DueAt:       in.DueAt,
 		Timezone:    tz,
@@ -119,6 +124,7 @@ func (db *DB) CreateReminder(ctx context.Context, userID uuid.UUID, in reminder.
 		AmountMinor: bill.AmountMinor,
 		Currency:    bill.Currency,
 		BillingDay:  bill.BillingDay,
+		WarnDays:    bill.WarnDays,
 		Hidden:      in.Hidden,
 		CreatedAt:   now,
 		UpdatedAt:   now,
@@ -286,11 +292,16 @@ func (db *DB) UpdateReminder(ctx context.Context, userID, id uuid.UUID, in remin
 	} else if reminder.IsBilling(kind) && (in.DueAt != nil || in.Timezone != nil) {
 		day = 0
 	}
+	warnDays := cur.WarnDays
+	if in.WarnDays != nil {
+		warnDays = *in.WarnDays
+	}
 	bill, err := reminder.NormalizeBilling(reminder.BillingInput{
 		Kind:        kind,
 		AmountMinor: amount,
 		Currency:    currency,
 		BillingDay:  day,
+		WarnDays:    warnDays,
 		Recurrence:  recur,
 		DueAt:       dueAt,
 		Timezone:    tz,
@@ -342,6 +353,7 @@ func (db *DB) UpdateReminder(ctx context.Context, userID, id uuid.UUID, in remin
 		"amount_minor": bill.AmountMinor,
 		"currency":     bill.Currency,
 		"billing_day":  bill.BillingDay,
+		"warn_days":    bill.WarnDays,
 		"list_id":      listID,
 		"completed_at": completedAt,
 		"updated_at":   time.Now().UTC(),
@@ -350,6 +362,9 @@ func (db *DB) UpdateReminder(ctx context.Context, userID, id uuid.UUID, in remin
 	if !dueAt.Equal(cur.DueAt) {
 		set["sent_due_at"] = nil
 		set["sent_advance_at"] = nil
+		set["sent_warn_at"] = nil
+	} else if bill.WarnDays != cur.WarnDays {
+		set["sent_warn_at"] = nil
 	}
 	res, err := db.collection("reminders").UpdateOne(ctx, bson.M{"_id": id, "user_id": userID}, bson.M{"$set": set})
 	if err != nil {
@@ -386,6 +401,7 @@ func (db *DB) AcknowledgeBilling(ctx context.Context, userID, id uuid.UUID, now 
 			"due_at":          next,
 			"sent_due_at":     nil,
 			"sent_advance_at": nil,
+			"sent_warn_at":    nil,
 			"snoozed_until":   nil,
 			"updated_at":      time.Now().UTC(),
 		}},
@@ -446,6 +462,7 @@ func (db *DB) RestoreBilling(ctx context.Context, userID, id uuid.UUID) (reminde
 			"status":          reminder.StatusScheduled,
 			"sent_due_at":     nil,
 			"sent_advance_at": nil,
+			"sent_warn_at":    nil,
 			"updated_at":      time.Now().UTC(),
 		}},
 	)
@@ -524,6 +541,7 @@ func (db *DB) SnoozeReminder(ctx context.Context, userID, id uuid.UUID, until ti
 		"snoozed_until":   until.UTC(),
 		"sent_due_at":     nil,
 		"sent_advance_at": nil,
+		"sent_warn_at":    nil,
 		"updated_at":      time.Now().UTC(),
 	}})
 	if err != nil {
@@ -541,13 +559,18 @@ type DueKind string
 const (
 	KindDue     DueKind = "due"
 	KindAdvance DueKind = "advance"
+	KindWarn    DueKind = "warn"
 )
 
 func (k DueKind) field() string {
-	if k == KindAdvance {
+	switch k {
+	case KindAdvance:
 		return "sent_advance_at"
+	case KindWarn:
+		return "sent_warn_at"
+	default:
+		return "sent_due_at"
 	}
-	return "sent_due_at"
 }
 
 // FireTime is when a reminder should actually notify. A snooze pushes the

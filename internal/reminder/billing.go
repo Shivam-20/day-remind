@@ -16,6 +16,24 @@ const (
 	maxAmountMinor int64 = 1_000_000_000_000
 )
 
+// ValidWarnDays reports whether n is no early warning, 1 day, or 3 days.
+func ValidWarnDays(n int) bool {
+	return n == 0 || n == 1 || n == 3
+}
+
+// WarnOpen reports whether an early warning should fire now. The due notice
+// covers a bill that is already due, and a date further out than the chosen
+// lead stays quiet.
+func WarnOpen(fire, now time.Time, days int) bool {
+	if !ValidWarnDays(days) || days == 0 {
+		return false
+	}
+	if !fire.After(now) {
+		return false
+	}
+	return !fire.After(now.Add(time.Duration(days) * 24 * time.Hour))
+}
+
 // IsBilling reports whether kind is a bill or a subscription.
 func IsBilling(kind string) bool {
 	return kind == KindBill || kind == KindSubscription
@@ -28,6 +46,7 @@ type BillingInput struct {
 	AmountMinor int64
 	Currency    string
 	BillingDay  int
+	WarnDays    int
 	Recurrence  string
 	DueAt       time.Time
 	Timezone    string
@@ -39,6 +58,7 @@ type Billing struct {
 	AmountMinor int64
 	Currency    string
 	BillingDay  int
+	WarnDays    int
 	Recurrence  string
 }
 
@@ -47,8 +67,11 @@ type Billing struct {
 // through with their existing recurrence unchanged.
 func NormalizeBilling(in BillingInput) (Billing, error) {
 	kind := strings.ToLower(strings.TrimSpace(in.Kind))
+	if !ValidWarnDays(in.WarnDays) {
+		return Billing{}, errors.New("early warning must be none, 1 day, or 3 days")
+	}
 	if kind == "" {
-		if in.AmountMinor != 0 || strings.TrimSpace(in.Currency) != "" || in.BillingDay != 0 {
+		if in.AmountMinor != 0 || strings.TrimSpace(in.Currency) != "" || in.BillingDay != 0 || in.WarnDays != 0 {
 			return Billing{}, errors.New("amount is only for bills and subscriptions")
 		}
 		recur := strings.TrimSpace(in.Recurrence)
@@ -89,6 +112,7 @@ func NormalizeBilling(in BillingInput) (Billing, error) {
 		AmountMinor: in.AmountMinor,
 		Currency:    currency,
 		BillingDay:  day,
+		WarnDays:    in.WarnDays,
 		Recurrence:  recur,
 	}, nil
 }

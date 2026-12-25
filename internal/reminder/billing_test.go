@@ -90,6 +90,25 @@ func TestNormalMonthlyRecurrenceDoesNotUseBillingClamp(t *testing.T) {
 	}
 }
 
+func TestWarnOpen(t *testing.T) {
+	now := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+	if WarnOpen(now.Add(3*24*time.Hour), now, 3) != true {
+		t.Fatal("a bill due in 3 days should warn when 3 days is selected")
+	}
+	if WarnOpen(now.Add(4*24*time.Hour), now, 3) {
+		t.Fatal("a bill due in 4 days is outside a 3-day warning")
+	}
+	if WarnOpen(now.Add(2*24*time.Hour), now, 1) {
+		t.Fatal("a 1-day warning must not fire two days early")
+	}
+	if WarnOpen(now.Add(-time.Hour), now, 3) {
+		t.Fatal("an already due bill is covered by the due notice, not the early warning")
+	}
+	if WarnOpen(now.Add(24*time.Hour), now, 0) {
+		t.Fatal("no early warning must stay quiet")
+	}
+}
+
 func TestParseAndFormatAmount(t *testing.T) {
 	minor, err := ParseAmount("15,000.5")
 	if err != nil {

@@ -2737,6 +2737,15 @@ function openBillForm(kind, existing) {
         <button type="button" data-recur="yearly" class="${recur === 'yearly' ? 'on' : ''}">Yearly</button>
       </div>
     </div>
+    <div class="field">
+      <label>Early warning</label>
+      <div class="bill-seg" id="bill-warn">
+        <button type="button" data-warn="0" class="${Number(item?.warn_days) ? '' : 'on'}">None</button>
+        <button type="button" data-warn="1" class="${Number(item?.warn_days) === 1 ? 'on' : ''}">1 day</button>
+        <button type="button" data-warn="3" class="${Number(item?.warn_days) === 3 ? 'on' : ''}">3 days</button>
+      </div>
+      <p class="bill-hint">Uses the same email and Telegram as your other reminders. The due notice still arrives on the day.</p>
+    </div>
     <div class="field"><label for="bill-note">Note</label><textarea id="bill-note" rows="3" placeholder="Optional">${escapeHTML(item?.description || '')}</textarea></div>
   `, `<button class="btn" type="button" data-close-drawer>Cancel</button><button class="btn btn-primary" id="bill-save">Add bill</button>`);
 
@@ -2764,6 +2773,9 @@ function openBillForm(kind, existing) {
   drawer.querySelectorAll('[data-recur]').forEach((btn) => btn.addEventListener('click', () => {
     drawer.querySelectorAll('[data-recur]').forEach((other) => other.classList.toggle('on', other === btn));
   }));
+  drawer.querySelectorAll('[data-warn]').forEach((btn) => btn.addEventListener('click', () => {
+    drawer.querySelectorAll('[data-warn]').forEach((other) => other.classList.toggle('on', other === btn));
+  }));
   save.addEventListener('click', async () => {
     const name = drawer.querySelector('#bill-name').value.trim();
     const amount = drawer.querySelector('#bill-amount').value.trim();
@@ -2772,6 +2784,7 @@ function openBillForm(kind, existing) {
     const time = drawer.querySelector('#bill-time').value || '09:00';
     const note = drawer.querySelector('#bill-note').value.trim();
     const recurrence = drawer.querySelector('[data-recur].on')?.dataset.recur || 'monthly';
+    const warnDays = Number(drawer.querySelector('[data-warn].on')?.dataset.warn || '0');
     if (!name) { showToast('Name is required', 'error'); return; }
     if (parseAmountMajor(amount) == null || parseAmountMajor(amount) <= 0) {
       showToast('Enter an amount greater than zero', 'error');
@@ -2788,6 +2801,7 @@ function openBillForm(kind, existing) {
       amount,
       currency,
       recurrence,
+      warn_days: warnDays,
     };
     save.disabled = true;
     try {
@@ -2810,6 +2824,7 @@ function billRowHTML(item) {
   const kindCls = item.kind === 'subscription' ? 'kind-sub' : 'kind-bill';
   const when = formatDue(item.due_at, item.timezone);
   const cadence = item.recurrence === 'yearly' ? 'yearly' : `monthly · day ${item.billing_day || ''}`;
+  const warn = Number(item.warn_days) === 1 ? 'warns 1 day before' : (Number(item.warn_days) === 3 ? 'warns 3 days before' : '');
   let extra = '';
   if (item.status === 'paused') extra = '<span class="tag tag-paused">Paused</span><span>No reminder until you resume</span>';
   else if (item.kind === 'subscription' && item.status === 'scheduled' && !overdue) extra = '<span>Will charge</span>';
@@ -2828,7 +2843,7 @@ function billRowHTML(item) {
     <article class="${cls}" data-id="${escapeHTML(item.id)}">
       <div class="row-main">
         <div class="row-title"><button type="button" class="bill-title-btn" data-edit-bill="${escapeHTML(item.id)}">${escapeHTML(item.title)}</button> <span class="tag ${kindCls}">${kind}</span></div>
-        <div class="row-meta"><span class="row-when">${escapeHTML(when)}</span><span class="tag">${escapeHTML(cadence)}</span>${extra}</div>
+        <div class="row-meta"><span class="row-when">${escapeHTML(when)}</span><span class="tag">${escapeHTML(cadence)}</span>${warn ? `<span>${escapeHTML(warn)}</span>` : ''}${extra}</div>
       </div>
       <div class="bills-amt">${escapeHTML(formatMoney(item.amount_minor, item.currency))}<small>${escapeHTML(item.currency || '')}</small></div>
       <div class="row-actions">${actions}</div>

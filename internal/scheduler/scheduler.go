@@ -138,6 +138,28 @@ func (s *Scheduler) Tick(ctx context.Context) (int, error) {
 		}
 	}
 
+	// A bill or subscription can ask for its own 1-day or 3-day warning.
+	// This is separate from the user's short advance notice, so claiming one
+	// does not consume the other.
+	warned, err := s.db.ListPendingReminders(ctx, storage.KindWarn, now.Add(3*24*time.Hour), 500)
+	if err != nil {
+		return sent, err
+	}
+	for _, r := range warned {
+		u, ok := byID[r.UserID]
+		if !ok || !reminder.IsBilling(r.Kind) {
+			continue
+		}
+		fire := storage.FireTime(r)
+		if !reminder.WarnOpen(fire, now, r.WarnDays) {
+			continue
+		}
+		lead := time.Duration(r.WarnDays) * 24 * time.Hour
+		if s.dispatch(ctx, snap, u, r, storage.KindWarn, lead) {
+			sent++
+		}
+	}
+
 	return sent, nil
 }
 

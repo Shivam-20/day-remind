@@ -28,6 +28,7 @@ type createReminderRequest struct {
 	Amount      json.RawMessage `json:"amount"`
 	Currency    string          `json:"currency"`
 	BillingDay  int             `json:"billing_day"`
+	WarnDays    int             `json:"warn_days"`
 	Hidden      bool            `json:"hidden"`
 	// PrivacyPassword bootstraps the account privacy password on the first
 	// hidden reminder. It is ignored once that password exists.
@@ -49,6 +50,7 @@ type updateReminderRequest struct {
 	Amount          json.RawMessage `json:"amount"`
 	Currency        *string         `json:"currency"`
 	BillingDay      *int            `json:"billing_day"`
+	WarnDays        *int            `json:"warn_days"`
 	PrivacyPassword string          `json:"privacy_password"`
 }
 
@@ -150,6 +152,7 @@ func (s *Server) handleCreateReminder(w http.ResponseWriter, r *http.Request) {
 		Kind:        body.Kind,
 		Currency:    body.Currency,
 		BillingDay:  body.BillingDay,
+		WarnDays:    body.WarnDays,
 		Hidden:      body.Hidden,
 	}
 	if amountSet {
@@ -217,6 +220,7 @@ func (s *Server) handleUpdateReminder(w http.ResponseWriter, r *http.Request) {
 		Kind:        body.Kind,
 		Currency:    body.Currency,
 		BillingDay:  body.BillingDay,
+		WarnDays:    body.WarnDays,
 	}
 	if len(body.Amount) > 0 && string(body.Amount) != "null" {
 		amount, _, err := parseAmountField(body.Amount)
@@ -585,6 +589,7 @@ func reminderPayload(r reminder.Reminder) map[string]any {
 		out["amount_minor"] = r.AmountMinor
 		out["currency"] = r.Currency
 		out["billing_day"] = r.BillingDay
+		out["warn_days"] = r.WarnDays
 	}
 	return out
 }
