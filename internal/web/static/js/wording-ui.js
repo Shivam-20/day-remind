@@ -61,7 +61,6 @@ function renderMessageWording() {
       ${cards}
       ${form}
       <div id="wording-view-out"></div>
-      <a href="#/settings" class="btn btn-ghost btn-sm" style="margin-top:16px">← Settings</a>
     `;
     document.getElementById('app').innerHTML = shellHTML('/settings/wording', main, 'Settings · Message wording');
     bindShell('/settings/wording');
